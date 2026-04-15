@@ -12,6 +12,7 @@ wheels/
 # LangGraph
 .langgraph_api/
 langgraph.json
+.langgraph_ignore
 
 # OS
 .DS_Store
@@ -38,3 +39,28 @@ tests/
 .mypy_cache/
 .qwen/
 .qoder/
+
+# Frontend (Next.js)
+frontend/.next/
+frontend/node_modules/
+frontend/.pnp
+frontend/.pnp.js
+frontend/.eslintcache
+frontend/tsconfig.tsbuildinfo
+frontend/.turbo
+frontend/.vercel
+frontend/.env
+frontend/.env.local
+frontend/.env.development
+frontend/.env.development.local
+frontend/.env.test
+frontend/.env.test.local
+frontend/.env.production
+frontend/.env.production.local
+frontend/npm-debug.log*
+frontend/yarn-error.log*
+frontend/.yarn-integrity
+frontend/.yarn/cache
+frontend/.yarn/unplugged
+frontend/.yarn/build-state.yml
+frontend/.yarn/install-state.gz

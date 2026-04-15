@@ -7,9 +7,11 @@ from langchain.tools import BaseTool
 from langgraph.checkpoint.memory import MemorySaver
 
 from mini_opencode import project
+from mini_opencode.agents.middleware import MemoryMiddleware
 from mini_opencode.config import get_config_section
 from mini_opencode.models import init_chat_model
 from mini_opencode.prompts import apply_prompt_template
+from mini_opencode.services.memory.tiered_memory import TieredMemoryManager
 from mini_opencode.services.memory_service import MemoryService
 from mini_opencode.skills import load_skills
 from mini_opencode.tools import (
@@ -47,6 +49,7 @@ def create_coding_agent(
     plugin_tools: list[BaseTool] = [],
     checkpointer: MemorySaver | None = None,
     memory_service: MemoryService | None = None,
+    tiered_memory: TieredMemoryManager | None = None,
     **kwargs: Any,
 ) -> Any:
     """Create a coding agent.
@@ -55,6 +58,7 @@ def create_coding_agent(
         plugin_tools: Additional tools to add to the agent.
         checkpointer: Checkpointer to use for the agent.
         memory_service: Memory service for long-term memory operations.
+        tiered_memory: Tiered memory manager for dynamic memory retrieval.
         **kwargs: Additional keyword arguments to pass to the agent.
 
     Returns:
@@ -106,20 +110,20 @@ def create_coding_agent(
         [f'- {skill.name}: {skill.path}\n  {skill.description}' for skill in skills]
     )
 
-    # Get memory context if available
-    memory_context = ''
-    if memory_service.is_enabled:
-        # Use a general query to get relevant past context
-        memory_context = memory_service.get_memory_context(
-            'coding preferences and project context'
-        )
-
+    # Memory context is now dynamically injected by MemoryMiddleware
+    # on each model call, so we pass an empty string to the template.
     system_prompt = apply_prompt_template(
         'coding_agent',
         PROJECT_ROOT=project.root_dir,
         SKILLS_PATH=str(skills_dir.absolute()),
         SKILLS_LIST=skills_list_str,
-        MEMORY_CONTEXT=memory_context,
+        MEMORY_CONTEXT='',
+    )
+
+    # Create memory middleware for dynamic memory retrieval
+    memory_middleware = MemoryMiddleware(
+        tiered_memory=tiered_memory,
+        memory_service=memory_service,
     )
 
     agent = create_agent(
@@ -131,6 +135,7 @@ def create_coding_agent(
         system_prompt=system_prompt,
         state_schema=CodingAgentState,  # type: ignore
         checkpointer=checkpointer,
+        middleware=[memory_middleware],
         name='coding_agent',
         **kwargs,
     )

@@ -278,14 +278,26 @@ class TieredMemoryManager:
 
             mem0_config = get_config_section(["memory", "config"])
             if mem0_config and isinstance(mem0_config, dict):
+                # Check if graph_store (neo4j) is configured but dependency is missing
+                graph_store = mem0_config.get("graph_store")
+                if graph_store and graph_store.get("provider") == "neo4j":
+                    try:
+                        import langchain_neo4j  # noqa: F401
+                    except ImportError:
+                        logger.warning(
+                            "mem0 graph_store (neo4j) configured but langchain-neo4j not installed, "
+                            "disabling graph_store. Install with: pip install langchain-neo4j"
+                        )
+                        mem0_config = {k: v for k, v in mem0_config.items() if k != "graph_store"}
+
                 self._mem0 = Memory.from_config(config_dict=mem0_config)
             else:
                 self._mem0 = Memory()
-        except ImportError:
-            logger.warning("mem0ai not installed, long-term memory disabled")
+        except ImportError as e:
+            logger.warning("mem0ai not installed, long-term memory disabled", error=str(e))
             self._mem0_enabled = False
         except Exception as e:
-            logger.error("tiered_memory.mem0_init_failed", error=str(e))
+            logger.warning("tiered_memory.mem0_init_failed, long-term memory disabled", error=str(e))
             self._mem0_enabled = False
 
     @property
@@ -404,6 +416,7 @@ class TieredMemoryManager:
                     messages=[{"role": "user", "content": content}],
                     user_id=self.user_id,
                     metadata=mem0_metadata,
+                    infer=True,
                 ),
             )
 

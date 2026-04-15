@@ -1,4 +1,5 @@
 from .coding_agent import create_coding_agent
+from .middleware import MemoryMiddleware
 from .state import CodingAgentState, MultiAgentState
 from .types import (
     CoordinationPhase,
@@ -34,6 +35,8 @@ from .workflow import (
 __all__ = [
     # Agent factory
     "create_coding_agent",
+    # Middleware
+    "MemoryMiddleware",
     # State classes
     "CodingAgentState",
     "MultiAgentState",

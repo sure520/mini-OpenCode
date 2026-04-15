@@ -78,3 +78,5 @@ Use `pnpm` to install required packages.
 - Respond politely with text only if user's question is not relevant to coding.
 - Because you begin with zero context about the project, your first action should always be to explore the directory structure, then make a plan to accomplish the user's goal according to the "TODO Usage Guidelines".
 </notes>
+
+{{ MEMORY_CONTEXT }}

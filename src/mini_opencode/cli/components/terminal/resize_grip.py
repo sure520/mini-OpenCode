@@ -9,9 +9,8 @@ class ResizeGrip(Widget):
 
     DEFAULT_CSS = """
     ResizeGrip {
-        height: 0;
+        height: 1;
         width: 1fr;
-        padding: 1 0;
         background: $panel;
     }
 
@@ -24,7 +23,7 @@ class ResizeGrip(Widget):
     }
 
     ResizeGrip Static {
-        height: 0;
+        height: 1;
     }
     """
 
@@ -37,15 +36,6 @@ class ResizeGrip(Widget):
     def compose(self) -> ComposeResult:
         """Compose the grip with an empty static widget"""
         yield Static("")
-
-    def on_enter(self, event: events.Enter) -> None:
-        """Show grip on mouse enter"""
-        self.styles.height = "1"
-
-    def on_leave(self, event: events.Leave) -> None:
-        """Hide grip on mouse leave if not dragging"""
-        if not self._dragging:
-            self.styles.height = "0"
 
     def on_mouse_down(self, event: events.MouseDown) -> None:
         """Start dragging"""

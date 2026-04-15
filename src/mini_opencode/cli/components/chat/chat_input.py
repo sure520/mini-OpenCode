@@ -70,7 +70,7 @@ class ChatInput(Container):
         height: 100%;
         background: $boost;
         border: none;
-        padding: 0 1;
+        padding: 0;
     }
 
     ChatInput ChatTextArea:focus {

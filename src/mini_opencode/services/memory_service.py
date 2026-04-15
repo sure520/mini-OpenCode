@@ -38,6 +38,18 @@ class MemoryService:
                 # Load Mem0 configuration from config if available
                 mem0_config = get_config_section(['memory', 'config'])
                 if mem0_config and isinstance(mem0_config, dict):
+                    # Check if graph_store (neo4j) is configured but dependency is missing
+                    graph_store = mem0_config.get('graph_store')
+                    if graph_store and graph_store.get('provider') == 'neo4j':
+                        try:
+                            import langchain_neo4j  # noqa: F401
+                        except ImportError:
+                            logger.warning(
+                                'mem0 graph_store (neo4j) configured but langchain-neo4j not installed, '
+                                'disabling graph_store. Install with: pip install langchain-neo4j'
+                            )
+                            mem0_config = {k: v for k, v in mem0_config.items() if k != 'graph_store'}
+
                     self._memory = Memory.from_config(config_dict=mem0_config)
                 else:
                     self._memory = Memory()
@@ -48,11 +60,11 @@ class MemoryService:
                     self._search_limit = limit
 
                 logger.info('memory_service.initialized', user_id=user_id)
-            except ImportError:
-                logger.warning('mem0ai not installed, memory service disabled')
+            except ImportError as e:
+                logger.warning('mem0ai not installed, memory service disabled', error=str(e))
                 self._enabled = False
             except Exception as e:
-                logger.error('memory_service.init_failed', error=str(e))
+                logger.warning('memory_service.init_failed, memory service disabled', error=str(e))
                 self._enabled = False
 
     @property

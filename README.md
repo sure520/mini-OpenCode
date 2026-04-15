@@ -35,7 +35,8 @@
 - **📋 Code Templates**: Smart template system with code generators for rapid scaffolding (FastAPI CRUD, Python API, React components).
 
 ### User Interface
-- **🎨 Interactive UI**: Features a clean terminal-based interface using [Textual](https://github.com/Textualize/textual), with support for automatic dark/light mode switching and streaming model responses.
+- **🎨 Dual Interface Mode**: Run as a terminal application (TUI) with [Textual](https://github.com/Textualize/textual) or as a web application with [CopilotKit](https://github.com/CopilotKit/CopilotKit) + Next.js — both share the same LangGraph agent backend.
+- **🖥️ Web Frontend**: Modern web UI powered by CopilotKit React components, Monaco Editor, and xterm.js terminal — with real-time AG-UI protocol streaming.
 - **⚡️ Slash Commands**: Quickly access features with commands like `/clear` to reset chat, `/resume` to restore sessions, and `/exit` to quit, complete with auto-suggestions.
 - **🛑 Instant Task Control**: Real-time task cancellation with immediate UI feedback - click the "终止" button to stop any running agent task instantly.
 - **📝 Context-Aware Task Management**: Built-in TODO system to track progress on complex, multi-step tasks.
@@ -67,6 +68,7 @@
 
 - **Python 3.12** or higher
 - **[uv](https://github.com/astral-sh/uv)** package manager (highly recommended for dependency management)
+- **Node.js 18+** (required for web frontend)
 - API Keys for LLM (DeepSeek, Doubao) and optional web tools (Tavily, Firecrawl)
 
 ## 📦 Installation
@@ -82,6 +84,11 @@
     uv sync
     # Or using make
     make install
+    ```
+
+3.  **Install frontend dependencies (for web mode)**
+    ```bash
+    make web-install
     ```
 
 ## ⚙️ Configuration
@@ -118,13 +125,30 @@
 
 ## 💻 Usage
 
-### CLI Mode
+### TUI Mode (Terminal)
 Run the agent directly on a project directory:
 ```bash
 uv run -m mini_opencode /absolute/path/to/target/project
 # Or using python
 python -m mini_opencode /absolute/path/to/target/project
 ```
+
+### Web Mode (Browser)
+Start the FastAPI backend and Next.js frontend:
+```bash
+# Terminal 1: Start the API server
+make api
+
+# Terminal 2: Start the web frontend
+make web
+```
+Then open [http://localhost:3000](http://localhost:3000) in your browser.
+
+The web frontend provides:
+- **CopilotKit Chat**: AI conversation sidebar with real-time streaming
+- **Monaco Editor**: VS Code-quality code editing with file tabs
+- **xterm.js Terminal**: Real-time command execution via WebSocket
+- **Workflow Panel**: Visual DAG progress for multi-agent tasks
 
 ### Development Mode (LangGraph Studio)
 Start the LangGraph development server to visualize and interact with the agent:
@@ -133,7 +157,7 @@ make dev
 ```
 Then open [https://smith.langchain.com/studio/?baseUrl=http://127.0.0.1:2024](https://smith.langchain.com/studio/?baseUrl=http://127.0.0.1:2024) in your browser.
 
-### Slash Commands
+### Slash Commands (TUI Mode)
 - `/clear` - Clear the chat history.
 - `/resume` - Resume the last session.
 - `/exit` - Exit the application.
@@ -150,6 +174,16 @@ mini-opencode/
 │   ├── config/           # Configuration loading & validation
 │   ├── models/           # LLM model factory & setup
 │   ├── prompts/          # Prompt templates (Jinja2)
+│   ├── server/           # FastAPI backend for web mode
+│   │   ├── api/          # REST & WebSocket endpoints
+│   │   │   ├── agui.py   # AG-UI protocol (CopilotKit SSE streaming)
+│   │   │   ├── files.py  # File operation APIs
+│   │   │   ├── memory.py # Memory management APIs
+│   │   │   ├── sessions.py # Session management APIs
+│   │   │   └── terminal.py # WebSocket terminal I/O
+│   │   ├── schemas/      # Pydantic request/response models
+│   │   ├── deps.py       # Dependency injection (agent, memory, sandbox)
+│   │   └── main.py       # FastAPI app entry point
 │   ├── services/         # Service layer
 │   │   └── memory/       # Tiered memory system (decay, importance scoring)
 │   ├── skills/           # Skills system implementation (loader, parser, types)
@@ -166,9 +200,16 @@ mini-opencode/
 │   ├── logging_config.py # Structured logging configuration
 │   ├── main.py           # CLI entry point
 │   └── project.py        # Project context manager
+├── frontend/             # Next.js web frontend
+│   ├── src/
+│   │   ├── app/          # Next.js App Router (layout, pages, API routes)
+│   │   ├── components/   # React components (Chat, Editor, Terminal, Todo, Workflow)
+│   │   ├── hooks/        # CopilotKit hooks (useFiles, useTerminal, useAgent)
+│   │   └── lib/          # API client & WebSocket utilities
+│   ├── next.config.ts    # Next.js config with API proxy rewrites
+│   └── package.json      # Frontend dependencies (CopilotKit, Monaco, xterm.js)
 ├── skills/               # Agent Skills (instructions, scripts, and references)
 ├── tests/                # Unit tests (pytest)
-│   └── unit/             # Unit tests for core modules
 ├── .mem0/                # Mem0 memory storage (auto-created)
 ├── AGENTS.md             # Developer guide for agents
 ├── Makefile              # Build & run commands
@@ -236,4 +277,4 @@ Special thanks to the developers of the following projects for their inspiration
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
 
 ---
-*Built with ❤️ using [LangGraph](https://langchain-ai.github.io/langgraph/) and [Textual](https://textual.textualize.io/).*
+*Built with ❤️ using [LangGraph](https://langchain-ai.github.io/langgraph/), [Textual](https://textual.textualize.io/), and [CopilotKit](https://github.com/CopilotKit/CopilotKit).*

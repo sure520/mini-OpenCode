@@ -26,6 +26,7 @@ class MemoryCategory(str, Enum):
     # High importance categories
     DECISION = "decision"  # Architecture decisions, design choices
     PREFERENCE = "preference"  # User preferences
+    FACT = "fact"  # 事实性记忆
 
     # Medium importance categories
     CODE = "code"  # Code snippets, implementations
@@ -40,6 +41,7 @@ class MemoryCategory(str, Enum):
 CATEGORY_IMPORTANCE_SCORES: dict[MemoryCategory, float] = {
     MemoryCategory.DECISION: 0.8,
     MemoryCategory.PREFERENCE: 0.8,
+    MemoryCategory.FACT: 0.8,
     MemoryCategory.CODE: 0.5,
     MemoryCategory.TASK: 0.5,
     MemoryCategory.CONVERSATION: 0.3,

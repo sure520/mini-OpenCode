@@ -26,7 +26,8 @@
 - **🛠️ 完善的工具集**：包含文件操作（`read`, `write`, `edit`）、文件系统导航（`ls`, `tree`, `grep`）、终端命令（`bash`）、网络搜索（`tavily`）以及网页爬取（`firecrawl`）。
 - **🔌 可扩展架构**：支持 [Model Context Protocol (MCP)](https://modelcontextprotocol.io/)，可轻松集成外部工具和服务器。
 - **🚀 智能体技能系统**：动态加载特定的指令、脚本和资源（Skills），以提升在特定任务（如前端设计）上的表现。
-- **🎨 交互式 UI**：使用 [Textual](https://github.com/Textualize/textual) 构建的整洁终端界面，支持深浅色模式自动切换及模型响应流式输出。
+- **🎨 双界面模式**：支持终端应用（TUI）和 Web 应用两种运行模式，共享同一套 LangGraph 智能体后端。
+- **🖥️ Web 前端**：基于 [CopilotKit](https://github.com/CopilotKit/CopilotKit) + Next.js 构建的现代 Web 界面，集成 Monaco 编辑器和 xterm.js 终端，支持 AG-UI 协议实时流式交互。
 - **⚡️ 斜杠命令**：通过 `/clear`（重置聊天）、`/resume`（恢复会话）和 `/exit`（退出）等命令快速访问功能，支持自动补全建议。
 - **⚙️ 高度可配置**：灵活的 YAML 配置文件，支持自定义模型参数、工具及 API 密钥。
 - **🔒 类型安全**：全量类型提示（Python 3.12+），确保代码可靠性及开发体验。
@@ -52,6 +53,7 @@
 
 - **Python 3.12** 或更高版本
 - **[uv](https://github.com/astral-sh/uv)** 包管理器（强烈推荐用于依赖管理）
+- **Node.js 18+**（Web 前端模式所需）
 - LLM API 密钥（如 DeepSeek, Doubao）及可选的网络工具密钥（Tavily, Firecrawl）
 
 ## 📦 安装指南
@@ -67,6 +69,11 @@
     uv sync
     # 或者使用 make
     make install
+    ```
+
+3.  **安装前端依赖（Web 模式所需）**
+    ```bash
+    make web-install
     ```
 
 ## ⚙️ 配置说明
@@ -101,13 +108,30 @@
 
 ## 💻 使用方法
 
-### CLI 模式
+### TUI 模式（终端）
 在目标项目目录上直接运行智能体：
 ```bash
 uv run -m mini_opencode /absolute/path/to/target/project
 # 或者使用 python
 python -m mini_opencode /absolute/path/to/target/project
 ```
+
+### Web 模式（浏览器）
+启动 FastAPI 后端和 Next.js 前端：
+```bash
+# 终端 1：启动 API 服务器
+make api
+
+# 终端 2：启动 Web 前端
+make web
+```
+然后在浏览器中打开 [http://localhost:3000](http://localhost:3000)。
+
+Web 前端提供：
+- **CopilotKit 聊天**：AI 对话侧边栏，支持实时流式输出
+- **Monaco 编辑器**：VS Code 级别的代码编辑体验，支持文件标签页
+- **xterm.js 终端**：通过 WebSocket 实现实时命令执行
+- **工作流面板**：多智能体任务的 DAG 可视化进度
 
 ### 开发模式 (LangGraph Studio)
 启动 LangGraph 开发服务器以可视化并与智能体交互：
@@ -122,15 +146,30 @@ make dev
 mini-opencode/
 ├── src/mini_opencode/
 │   ├── agents/           # 核心智能体逻辑与状态定义
+│   │   ├── workers/      # 多智能体工作器（Manager, Coder, Debugger, Tester）
+│   │   └── workflow.py   # DAG 工作流编排
 │   ├── cli/              # 终端 UI (Textual) 组件
 │   ├── config/           # 配置加载与校验
 │   ├── models/           # LLM 模型工厂与设置
 │   ├── prompts/          # 提示词模板 (Jinja2)
+│   ├── server/           # FastAPI 后端（Web 模式）
+│   │   ├── api/          # REST & WebSocket 端点
+│   │   │   ├── agui.py   # AG-UI 协议（CopilotKit SSE 流式传输）
+│   │   │   ├── files.py  # 文件操作 API
+│   │   │   ├── memory.py # 记忆管理 API
+│   │   │   ├── sessions.py # 会话管理 API
+│   │   │   └── terminal.py # WebSocket 终端 I/O
+│   │   ├── schemas/      # Pydantic 请求/响应模型
+│   │   ├── deps.py       # 依赖注入（智能体、记忆、沙箱）
+│   │   └── main.py       # FastAPI 应用入口
+│   ├── services/         # 服务层
+│   │   └── memory/       # 分层记忆系统（衰减、重要性评分）
 │   ├── skills/           # 技能系统实现（加载器、解析器、类型）
 │   ├── tools/            # 工具实现
 │   │   ├── file/         # 文件 I/O (read, write, edit)，支持缓存和流式处理
 │   │   ├── fs/           # 文件系统 (ls, tree, grep)
 │   │   ├── terminal/     # Bash 执行
+│   │   ├── sandbox/      # Docker 沙箱隔离
 │   │   ├── web/          # 搜索与爬取
 │   │   ├── mcp/          # MCP 工具集成
 │   │   ├── todo/         # 任务管理
@@ -139,9 +178,17 @@ mini-opencode/
 │   ├── logging_config.py # 结构化日志配置
 │   ├── main.py           # CLI 入口
 │   └── project.py        # 项目上下文管理器
+├── frontend/             # Next.js Web 前端
+│   ├── src/
+│   │   ├── app/          # Next.js App Router（布局、页面、API 路由）
+│   │   ├── components/   # React 组件（Chat, Editor, Terminal, Todo, Workflow）
+│   │   ├── hooks/        # CopilotKit hooks（useFiles, useTerminal, useAgent）
+│   │   └── lib/          # API 客户端 & WebSocket 工具
+│   ├── next.config.ts    # Next.js 配置（API 代理重写）
+│   └── package.json      # 前端依赖（CopilotKit, Monaco, xterm.js）
 ├── skills/               # 智能体技能（指令、脚本及参考资料）
 ├── tests/                # 单元测试 (pytest)
-│   └── unit/             # 核心模块单元测试
+├── .mem0/                # Mem0 记忆存储（自动创建）
 ├── AGENTS.md             # 智能体开发指南
 ├── Makefile              # 构建与运行命令
 ├── config.example.yaml   # 示例配置模板
@@ -186,4 +233,4 @@ mini-opencode/
 本项目采用 MIT 协议开源 - 详见 [LICENSE](LICENSE) 文件。
 
 ---
-*Built with ❤️ using [LangGraph](https://langchain-ai.github.io/langgraph/) and [Textual](https://textual.textualize.io/).*
+*Built with ❤️ using [LangGraph](https://langchain-ai.github.io/langgraph/), [Textual](https://textual.textualize.io/), and [CopilotKit](https://github.com/CopilotKit/CopilotKit).*

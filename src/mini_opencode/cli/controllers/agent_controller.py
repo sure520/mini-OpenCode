@@ -208,6 +208,7 @@ class AgentController:
                 plugin_tools=self._mcp_tools,
                 checkpointer=self._checkpointer,
                 memory_service=self._memory_service,
+                tiered_memory=self._tiered_memory,
             )
             terminal_view.write("- Agent loaded successfully.\n", True)
             self.is_generating = False
@@ -707,6 +708,7 @@ class AgentController:
                 plugin_tools=self._mcp_tools,
                 checkpointer=self._checkpointer,
                 memory_service=self._memory_service,
+                tiered_memory=self._tiered_memory,
             )
 
         terminal_view = self.app.query_one("#terminal-view", TerminalView)
@@ -747,6 +749,7 @@ class AgentController:
             plugin_tools=self._mcp_tools,
             checkpointer=self._checkpointer,
             memory_service=self._memory_service,
+            tiered_memory=self._tiered_memory,
         )
         self._terminal_tool_calls = []
         self._file_modification_tool_calls = {}
@@ -773,6 +776,7 @@ class AgentController:
             plugin_tools=self._mcp_tools,
             checkpointer=self._checkpointer,
             memory_service=self._memory_service,
+            tiered_memory=self._tiered_memory,
         )
 
         if self._coding_agent:

@@ -2,6 +2,10 @@
 Main entry point for the mini-OpenCode application.
 """
 
+# 必须最先导入logging_config，抑制第三方库的HTTP日志输出
+# 这些日志会破坏TUI界面的渲染
+from .logging_config import get_logger  # noqa: F401, I001
+
 import sys
 from pathlib import Path
 

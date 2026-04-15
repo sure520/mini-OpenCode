@@ -78,24 +78,6 @@ class ConsoleApp(App[Any]):
     #bottom-right-tabs TabPane {
         padding: 0;
     }
-
-    #resize-grip {
-        height: 1;
-        width: 1fr;
-        background: $panel;
-    }
-
-    #resize-grip:hover, #resize-grip.hover {
-        background: $primary;
-    }
-
-    #resize-grip.dragging {
-        background: $primary-darken-1;
-    }
-
-    #resize-grip.hidden {
-        display: none;
-    }
     """
 
     def __init__(self, *args, **kwargs):

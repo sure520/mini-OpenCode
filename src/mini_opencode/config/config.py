@@ -107,4 +107,15 @@ def get_config_section(key: str | list[str]) -> Any:
 
 
 if __name__ == "__main__":
-    print(get_config_section("models"))
+    from pprint import pprint
+    config_path = os.getenv("MINI_OPENCODE_CONFIG", "config.yaml")
+
+    path = Path(config_path)
+    with path.open("r", encoding="utf-8") as f:
+        try:
+            data = yaml.safe_load(f)
+            config_data = data if data is not None else {}
+            __config = _expand_env_vars(config_data)
+            pprint(__config)
+        except yaml.YAMLError as e:
+            print(f"Error parsing configuration file {path}: {e}")

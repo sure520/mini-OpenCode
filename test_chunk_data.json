@@ -1,0 +1,318 @@
+{
+  "total_chunks": 31,
+  "event_counts": {
+    "messages": 31
+  },
+  "chunks": [
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": "",
+      "content_length": 0,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": "你好",
+      "content_length": 2,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": "！",
+      "content_length": 1,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": "我是",
+      "content_length": 2,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": " mini",
+      "content_length": 5,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": "-",
+      "content_length": 1,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": "Open",
+      "content_length": 4,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": "Code",
+      "content_length": 4,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": "，",
+      "content_length": 1,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": "一个",
+      "content_length": 2,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": "开",
+      "content_length": 1,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": "源的",
+      "content_length": 2,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": "编程",
+      "content_length": 2,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": "助手",
+      "content_length": 2,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": "。",
+      "content_length": 1,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": "我可以",
+      "content_length": 3,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": "帮助你",
+      "content_length": 3,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": "完成",
+      "content_length": 2,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": "各种",
+      "content_length": 2,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": "编程",
+      "content_length": 2,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": "任务",
+      "content_length": 2,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": "，",
+      "content_length": 1,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": "包括",
+      "content_length": 2,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": "：\n\n",
+      "content_length": 3,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": "**",
+      "content_length": 2,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": "我的",
+      "content_length": 2,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": "能力",
+      "content_length": 2,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": "：",
+      "content_length": 1,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": "**\n",
+      "content_length": 3,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": "-",
+      "content_length": 1,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    },
+    {
+      "event_type": "messages",
+      "chunk_type": "<class 'tuple'>",
+      "message_type": "<class 'langchain_core.messages.ai.AIMessageChunk'>",
+      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 1, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'checkpoint_ns': 'model:c86dd5d5-2f46-720f-7c0a-9ff9b2544e9a', 'ls_provider': 'deepseek', 'ls_model_name': 'deepseek-chat', 'ls_model_type': 'chat', 'ls_temperature': 0.0, 'ls_max_tokens': 8192}",
+      "content": " ",
+      "content_length": 1,
+      "tool_calls": [],
+      "additional_kwargs": "{}"
+    }
+  ]
+}
