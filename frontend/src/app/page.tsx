@@ -1,85 +1,100 @@
-import { CopilotSidebar } from "@copilotkit/react-ui";
+"use client";
+
+import { useEffect } from "react";
+import { usePanel } from "@/contexts/PanelContext";
+import Sidebar from "@/components/layout/Sidebar";
+import Header from "@/components/layout/Header";
 import CodeEditor from "@/components/editor/CodeEditor";
-import TerminalView from "@/components/terminal/TerminalView";
-import TodoPanel from "@/components/todo/TodoPanel";
+import ChatPanel from "@/components/chat/ChatPanel";
+import ErrorBoundary from "@/components/common/ErrorBoundary";
+import ResizablePanel from "@/components/layout/ResizablePanel";
+import BottomPanel from "@/components/layout/BottomPanel";
+import { useCopilotIntegration } from "@/hooks/useCopilotIntegration";
+import { useFileActions } from "@/hooks/useFiles";
+import { useTerminalActions } from "@/hooks/useTerminal";
 
 export default function Home() {
+  const { state: panelState, dispatch: panelDispatch } = usePanel();
+
+  // Register CopilotKit integrations — context sharing + frontend actions
+  useCopilotIntegration();
+  useFileActions();
+  useTerminalActions();
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    function handleKeyDown(e: KeyboardEvent) {
+      // Ctrl+B — toggle sidebar
+      if (e.ctrlKey && e.key === "b") {
+        e.preventDefault();
+        panelDispatch({ type: "TOGGLE_SIDEBAR" });
+      }
+      // Ctrl+` — toggle bottom panel height (collapse/expand)
+      if (e.ctrlKey && e.key === "`") {
+        e.preventDefault();
+        panelDispatch({
+          type: "SET_BOTTOM_HEIGHT",
+          height: panelState.bottomPanelHeight <= 150 ? 280 : 150,
+        });
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [panelDispatch, panelState.bottomPanelHeight]);
+
   return (
-    <div className="flex h-screen overflow-hidden">
-      {/* Left: CopilotKit Chat Sidebar */}
-      <CopilotSidebar
-        labels={{
-          title: "mini-OpenCode",
-          initial: "Hi! I'm your AI coding assistant. How can I help?",
-        }}
-        className="!w-[380px] !min-w-[320px] !max-w-[500px]"
-      />
-
-      {/* Right: Main workspace */}
-      <div className="flex flex-1 flex-col overflow-hidden">
-        {/* Header */}
-        <header className="flex items-center justify-between border-b border-gray-800 bg-gray-900 px-4 py-2">
-          <div className="flex items-center gap-2">
-            <h1 className="text-sm font-semibold text-gray-200">
-              mini-OpenCode
-            </h1>
-            <span className="text-xs text-gray-500">AI Coding Agent</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <span className="rounded bg-gray-800 px-2 py-1 text-xs text-gray-400">
-              {process.cwd?.() || "workspace"}
-            </span>
-          </div>
-        </header>
-
-        {/* Editor area */}
-        <div className="flex-1 overflow-hidden border-b border-gray-800">
-          <CodeEditor />
-        </div>
-
-        {/* Bottom panel: Terminal / Todo tabs */}
-        <div className="flex h-[280px] min-h-[150px] flex-col overflow-hidden">
-          <TabPanel />
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/** Bottom tab panel with Terminal and Todo views. */
-function TabPanel() {
-  return (
-    <div className="flex h-full flex-col">
-      {/* Tab headers */}
-      <div className="flex border-b border-gray-800 bg-gray-900">
-        <TabButton label="Terminal" active />
-        <TabButton label="Todo" />
-      </div>
-      {/* Tab content */}
-      <div className="flex-1 overflow-hidden">
-        <TerminalView />
-      </div>
-    </div>
-  );
-}
-
-/** A single tab button. */
-function TabButton({
-  label,
-  active = false,
-}: {
-  label: string;
-  active?: boolean;
-}) {
-  return (
-    <button
-      className={`px-4 py-1.5 text-xs font-medium transition-colors ${
-        active
-          ? "border-b-2 border-blue-500 text-blue-400"
-          : "text-gray-500 hover:text-gray-300"
-      }`}
+    <div
+      className="flex h-screen overflow-hidden"
+      style={{ background: "var(--color-surface-0)" }}
     >
-      {label}
-    </button>
+      {/* Left Sidebar */}
+      <Sidebar />
+
+      {/* Main content area */}
+      <div className="flex flex-1 flex-col overflow-hidden min-w-0">
+        {/* Header */}
+        <Header />
+
+        {/* Upper area: Editor + Chat */}
+        <div className="flex flex-1 overflow-hidden min-h-0">
+          {/* Editor */}
+          <div className="flex-1 overflow-hidden min-w-0">
+            <ErrorBoundary>
+              <CodeEditor />
+            </ErrorBoundary>
+          </div>
+
+          {/* Chat Panel — CopilotKit v2 CopilotChat */}
+          {!panelState.chatCollapsed && (
+            <div
+              style={{
+                width: "380px",
+                minWidth: "320px",
+                background: "var(--color-surface-1)",
+                borderLeft: "1px solid var(--color-surface-3)",
+              }}
+              className="flex flex-col overflow-hidden"
+            >
+              <ErrorBoundary>
+                <ChatPanel />
+              </ErrorBoundary>
+            </div>
+          )}
+        </div>
+
+        {/* Bottom Panel with resize */}
+        <ResizablePanel
+          height={panelState.bottomPanelHeight}
+          onHeightChange={(h) =>
+            panelDispatch({ type: "SET_BOTTOM_HEIGHT", height: h })
+          }
+          minHeight={150}
+          maxHeight={600}
+          defaultHeight={280}
+        >
+          <BottomPanel />
+        </ResizablePanel>
+      </div>
+    </div>
   );
 }

@@ -37,6 +37,7 @@ export class TerminalClient {
   private reconnectAttempts = 0;
   private intentionalClose = false;
   private _state: ConnectionState = "disconnected";
+  private messageListeners = new Set<(msg: TerminalMessage) => void>();
 
   /** Current connection state. */
   get state(): ConnectionState {
@@ -79,6 +80,7 @@ export class TerminalClient {
       try {
         const data = JSON.parse(event.data) as TerminalMessage;
         this.onMessage?.(data);
+        this.messageListeners.forEach((listener) => listener(data));
       } catch {
         console.error("[Terminal] Failed to parse message:", event.data);
       }
@@ -149,6 +151,14 @@ export class TerminalClient {
       this.ws = null;
     }
     this.setState("disconnected");
+  }
+
+  /** Subscribe to incoming messages. Returns an unsubscribe function. */
+  subscribe(listener: (msg: TerminalMessage) => void): () => void {
+    this.messageListeners.add(listener);
+    return () => {
+      this.messageListeners.delete(listener);
+    };
   }
 
   /** Reset reconnect attempts so the client will try again. */

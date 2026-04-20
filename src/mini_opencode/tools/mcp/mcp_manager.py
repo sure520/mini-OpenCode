@@ -1,6 +1,7 @@
-"""MCP 工具管理器 - 支持动态加载和热更新 MCP 工具。"""
+"""MCP 工具管理器 - 支持动态加载和热更新 MCP 工具，集成安全治理机制。"""
 
 import asyncio
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -8,13 +9,19 @@ from langchain.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
 
 from mini_opencode.config import get_config_section, load_config
+from .governor import SecurityGovernor
+from .security_policy import ToolSecurityPolicy
 
 
 class MCPToolManager:
-    """管理 MCP 工具的生命周期，支持动态加载和热更新。"""
+    """管理 MCP 工具的生命周期，支持动态加载和热更新，集成安全治理。"""
 
-    def __init__(self):
-        """初始化 MCP 工具管理器。"""
+    def __init__(self, security_enabled: bool = True):
+        """初始化 MCP 工具管理器。
+        
+        Args:
+            security_enabled: 是否启用安全治理(默认启用)
+        """
         self._tools: list[BaseTool] = []
         self._client: MultiServerMCPClient | None = None
         self._config_path: Path | None = None
@@ -22,11 +29,53 @@ class MCPToolManager:
         self._last_modified: float = 0
         self._callbacks: list[Callable[[list[BaseTool]], None]] = []
         self._running: bool = False
+        
+        # 安全治理器
+        self._security_enabled = security_enabled
+        self._governor: SecurityGovernor | None = None
+        if security_enabled:
+            self._init_governor()
 
+    def _init_governor(self) -> None:
+        """初始化安全治理器。"""
+        # 加载自定义安全策略(从配置文件)
+        custom_policies = self._load_security_policies()
+        
+        self._governor = SecurityGovernor(
+            audit_log_dir=".logs/mcp_audit",
+            custom_policies=custom_policies,
+        )
+        
+        # 为每个已加载的工具注册策略
+        for tool in self._tools:
+            self._governor.register_tool(tool.name)
+    
+    def _load_security_policies(self) -> list[ToolSecurityPolicy]:
+        """从配置文件加载自定义安全策略。"""
+        policies_config = get_config_section(["tools", "mcp_security", "policies"])
+        if not policies_config or not isinstance(policies_config, list):
+            return []
+        
+        policies = []
+        for policy_dict in policies_config:
+            try:
+                policy = ToolSecurityPolicy.from_dict(policy_dict)
+                policies.append(policy)
+            except Exception as e:
+                # 策略解析失败不影响其他策略
+                pass
+        
+        return policies
+    
     @property
-    def tools(self) -> list[BaseTool]:
-        """获取当前加载的 MCP 工具列表。"""
-        return self._tools
+    def governor(self) -> SecurityGovernor | None:
+        """获取安全治理器实例。"""
+        return self._governor
+    
+    @property
+    def security_enabled(self) -> bool:
+        """是否启用安全治理。"""
+        return self._security_enabled
 
     async def load_tools(self) -> list[BaseTool]:
         """从配置文件加载 MCP 工具。"""
@@ -39,10 +88,65 @@ class MCPToolManager:
             client = MultiServerMCPClient(servers)
             self._tools = await client.get_tools()
             self._client = client
+            
+            # 注册工具到安全治理器
+            if self._security_enabled and self._governor:
+                for tool in self._tools:
+                    self._governor.register_tool(tool.name)
         except Exception as e:
             raise RuntimeError(f"Failed to load MCP tools: {e}") from e
 
         return self._tools
+    
+    @property
+    def tools(self) -> list[BaseTool]:
+        """获取当前加载的 MCP 工具列表。"""
+        return self._tools
+    
+    async def safe_execute_tool(
+        self,
+        tool_name: str,
+        args: dict[str, Any],
+        user_id: str = "default",
+        session_id: str = "",
+    ) -> tuple[bool, Any, str | None]:
+        """安全执行工具调用(经过权限验证和审计)。
+        
+        Args:
+            tool_name: 工具名称
+            args: 调用参数
+            user_id: 用户ID
+            session_id: 会话ID
+            
+        Returns:
+            (是否允许, 执行结果, 阻断原因)
+        """
+        if not self._security_enabled or not self._governor:
+            # 未启用安全治理,直接返回允许
+            self._record_tool_metrics(tool_name, success=True, latency_ms=0)
+            return True, None, None
+        
+        # 验证调用
+        start_time = time.monotonic()
+        
+        allowed, block_reason = self._governor.validate_call(
+            tool_name=tool_name,
+            args=args,
+            user_id=user_id,
+            session_id=session_id,
+        )
+        
+        latency_ms = (time.monotonic() - start_time) * 1000
+        
+        if not allowed:
+            self._record_tool_metrics(
+                tool_name, success=False, latency_ms=latency_ms,
+                blocked=True, error_type="security_blocked",
+            )
+            return False, None, block_reason
+        
+        self._record_tool_metrics(tool_name, success=True, latency_ms=latency_ms)
+        return True, None, None
 
     async def reload_tools(self) -> list[BaseTool]:
         """重新加载 MCP 工具（热更新）。"""
@@ -126,6 +230,57 @@ class MCPToolManager:
             
             # 每秒检查一次
             await asyncio.sleep(1)
+
+    def get_security_stats(self, hours: int = 24) -> dict[str, Any]:
+        """获取安全统计信息。
+        
+        Args:
+            hours: 统计最近N小时的数据
+            
+        Returns:
+            统计信息字典
+        """
+        if not self._security_enabled or not self._governor:
+            return {"security_enabled": False}
+        
+        return self._governor.get_security_stats(hours=hours)
+    
+    def export_security_policies(self) -> list[dict[str, Any]]:
+        """导出安全策略配置。"""
+        if not self._governor:
+            return []
+        return self._governor.export_policies()
+
+    @staticmethod
+    def _record_tool_metrics(
+        tool_name: str,
+        success: bool,
+        latency_ms: float,
+        error_type: str | None = None,
+        blocked: bool = False,
+    ) -> None:
+        """记录工具调用指标到评估系统。
+
+        Args:
+            tool_name: 工具名称
+            success: 是否成功
+            latency_ms: 调用耗时(毫秒)
+            error_type: 错误类型
+            blocked: 是否被安全治理阻断
+        """
+        try:
+            from mini_opencode.services.evaluation import get_metrics_collector
+
+            collector = get_metrics_collector()
+            collector.record_tool_call(
+                tool_name=tool_name,
+                success=success,
+                latency_ms=latency_ms,
+                error_type=error_type,
+                blocked=blocked,
+            )
+        except Exception:
+            pass  # 指标记录不应影响工具执行
 
     async def __aenter__(self) -> "MCPToolManager":
         """异步上下文管理器入口。"""

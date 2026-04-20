@@ -7,6 +7,7 @@ This module provides the TieredMemoryManager which integrates:
 """
 
 import asyncio
+import time
 import uuid
 from collections import OrderedDict
 from datetime import datetime, timedelta
@@ -462,6 +463,7 @@ class TieredMemoryManager:
             return []
 
         limit = limit or self.config.long_term_search_limit
+        start_time = time.monotonic()
 
         try:
             loop = asyncio.get_event_loop()
@@ -532,10 +534,29 @@ class TieredMemoryManager:
 
             # Sort by relevance and limit
             results.sort(key=lambda r: r.relevance_score, reverse=True)
-            return results[:limit]
+            final_results = results[:limit]
+
+            # Record retrieval metrics
+            latency_ms = (time.monotonic() - start_time) * 1000
+            self._record_retrieval_metrics(
+                query=query,
+                results=final_results,
+                latency_ms=latency_ms,
+                tier="long_term",
+            )
+
+            return final_results
 
         except Exception as e:
             logger.error("tiered_memory.search_failed", error=str(e))
+            # Record failed retrieval
+            latency_ms = (time.monotonic() - start_time) * 1000
+            self._record_retrieval_metrics(
+                query=query,
+                results=[],
+                latency_ms=latency_ms,
+                tier="long_term",
+            )
             return []
 
     # ==================== Unified Operations ====================
@@ -557,6 +578,7 @@ class TieredMemoryManager:
         Returns:
             Combined and sorted MemorySearchResult list.
         """
+        start_time = time.monotonic()
         results: list[MemorySearchResult] = []
         query_lower = query.lower()
 
@@ -604,7 +626,18 @@ class TieredMemoryManager:
 
         # Sort by relevance and limit
         results.sort(key=lambda r: r.relevance_score, reverse=True)
-        return results[:limit]
+        final_results = results[:limit]
+
+        # Record unified retrieval metrics
+        latency_ms = (time.monotonic() - start_time) * 1000
+        self._record_retrieval_metrics(
+            query=query,
+            results=final_results,
+            latency_ms=latency_ms,
+            tier="all_tiers",
+        )
+
+        return final_results
 
     def apply_feedback(
         self,
@@ -708,3 +741,33 @@ class TieredMemoryManager:
             "long_term_enabled": self.is_mem0_enabled,
             "user_id": self.user_id,
         }
+
+    def _record_retrieval_metrics(
+        self,
+        query: str,
+        results: list[MemorySearchResult],
+        latency_ms: float,
+        tier: str = "long_term",
+    ) -> None:
+        """Record retrieval metrics to the evaluation system.
+
+        Args:
+            query: The search query.
+            results: The search results.
+            latency_ms: The search latency in milliseconds.
+            tier: The memory tier that was searched.
+        """
+        try:
+            from mini_opencode.services.evaluation import get_metrics_collector
+
+            collector = get_metrics_collector()
+            collector.record_retrieval(
+                query=query,
+                results_count=len(results),
+                hit=len(results) > 0,
+                latency_ms=latency_ms,
+                tier=tier,
+                relevance_scores=[r.relevance_score for r in results],
+            )
+        except Exception as e:
+            logger.debug("tiered_memory.metrics_record_failed", error=str(e))

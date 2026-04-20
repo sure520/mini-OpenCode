@@ -152,10 +152,11 @@ class ConsoleApp(App[Any]):
             editor_tabs.refresh_code_theme()
 
     @on(ChatInput.Submitted)
-    def on_chat_input_submitted(self, event: ChatInput.Submitted) -> None:
+    async def on_chat_input_submitted(self, event: ChatInput.Submitted) -> None:
         if not self.is_generating:
             user_input = event.value.strip()
-            if user_input:
+            image_paths = event.image_paths
+            if user_input or image_paths:
                 # Clear suggestions when submitting
                 suggestion_view = self.query_one("#suggestion-view", SuggestionView)
                 suggestion_view.set_suggestions([])
@@ -163,17 +164,53 @@ class ConsoleApp(App[Any]):
                 chat_input = chat_view.query_one("#chat-input", ChatInput)
                 chat_input.suggestions_active = False
 
-                if user_input.startswith("/"):
+                if user_input.startswith("/") and not image_paths:
                     self.command_controller.handle_slash_command(user_input)
                     return
 
-                user_message = HumanMessage(content=user_input)
-                # 立即设置生成状态，避免时序问题
-                self.is_generating = True
-                worker = self.run_worker(
-                    self.agent_controller.handle_user_input(user_message)
+                # Build user message (possibly multi-modal)
+                user_message = await self._build_user_message(
+                    user_input, image_paths
                 )
-                self._current_worker = worker
+                if user_message:
+                    # 立即设置生成状态，避免时序问题
+                    self.is_generating = True
+                    worker = self.run_worker(
+                        self.agent_controller.handle_user_input(user_message)
+                    )
+                    self._current_worker = worker
+
+    async def _build_user_message(
+        self,
+        text: str,
+        image_paths: list[str],
+    ) -> HumanMessage | None:
+        """Build a HumanMessage, handling multi-modal content if images are provided.
+
+        Args:
+            text: The text prompt.
+            image_paths: List of image file paths.
+
+        Returns:
+            HumanMessage with text or multi-modal content.
+        """
+        if not image_paths:
+            return HumanMessage(content=text)
+
+        try:
+            from mini_opencode.services.multimodal import get_multimodal_processor
+
+            processor = get_multimodal_processor()
+            content = await processor.process_input(
+                text=text,
+                image_paths=image_paths,
+            )
+            return HumanMessage(content=content)
+        except Exception as e:
+            # If image processing fails, fall back to text-only
+            terminal_view = self.query_one("#terminal-view", TerminalView)
+            terminal_view.write(f"\n$ [Image processing error: {e}]")
+            return HumanMessage(content=text)
 
     @on(TextArea.Changed)
     def on_input_changed(self, event: TextArea.Changed) -> None:

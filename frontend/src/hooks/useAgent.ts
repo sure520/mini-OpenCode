@@ -1,23 +1,14 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { getStatus, type StatusResponse } from "@/lib/api";
+import { useChat } from "@/contexts/ChatContext";
 
-/** Hook to track the backend agent status. */
+/** Hook to track agent status from ChatContext. */
 export function useAgentStatus() {
-  const [status, setStatus] = useState<StatusResponse | null>(null);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    const check = async () => {
-      const result = await getStatus();
-      setStatus(result.data);
-      setLoading(false);
-    };
-    check();
-    const interval = setInterval(check, 10000);
-    return () => clearInterval(interval);
-  }, []);
-
-  return { status, loading };
+  const { state } = useChat();
+  return {
+    status: state.agentStatus,
+    isRunning:
+      state.agentStatus === "thinking" || state.agentStatus === "executing",
+    activeAgent: state.activeAgent,
+  };
 }

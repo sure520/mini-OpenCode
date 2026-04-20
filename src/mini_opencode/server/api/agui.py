@@ -100,11 +100,24 @@ async def coding_agent_endpoint(input_data: RunAgentInput, request: Request):
         message_count=len(input_data.messages),
     )
 
-    # Extract the latest user message
+    # Extract the latest user message (text + images)
     user_content = ""
+    image_blocks: list[dict[str, Any]] = []
     for msg in reversed(input_data.messages):
         if msg.role == "user":
+            # Handle text content
             user_content = msg.content or ""
+            # Handle image attachments from AG-UI message
+            if hasattr(msg, 'images') and msg.images:
+                for img in msg.images:
+                    if isinstance(img, dict):
+                        image_blocks.append(img)
+                    elif isinstance(img, str):
+                        # Assume base64 data
+                        image_blocks.append({
+                            "type": "image_url",
+                            "image_url": {"url": img},
+                        })
             break
 
     if not user_content:
@@ -163,7 +176,21 @@ async def coding_agent_endpoint(input_data: RunAgentInput, request: Request):
         current_ai_content = ""
 
         try:
-            user_message = HumanMessage(content=user_content)
+            # Build multi-modal content if images are present
+            from mini_opencode.services.multimodal import get_multimodal_processor
+
+            processor = get_multimodal_processor()
+
+            if image_blocks:
+                # Multi-modal message with images
+                content_blocks = processor.build_multimodal_content(
+                    text=user_content,
+                    image_blocks=image_blocks,
+                )
+                user_message = HumanMessage(content=content_blocks)
+            else:
+                # Text-only message
+                user_message = HumanMessage(content=user_content)
 
             async for event_type, chunk in agent.astream(
                 {"messages": [user_message]},
@@ -334,12 +361,26 @@ async def workflow_agent_endpoint(input_data: RunAgentInput, request: Request):
     thread_id = input_data.thread_id
     run_id = input_data.run_id
 
-    # Extract user request
+    # Extract user request (text + images)
     user_request = ""
+    wf_image_blocks: list[dict[str, Any]] = []
     for msg in reversed(input_data.messages):
         if msg.role == "user":
             user_request = msg.content or ""
+            if hasattr(msg, 'images') and msg.images:
+                for img in msg.images:
+                    if isinstance(img, dict):
+                        wf_image_blocks.append(img)
+                    elif isinstance(img, str):
+                        wf_image_blocks.append({
+                            "type": "image_url",
+                            "image_url": {"url": img},
+                        })
             break
+
+    # If images present, append description to request
+    if wf_image_blocks:
+        user_request += f"\n[User attached {len(wf_image_blocks)} image(s)]"
 
     async def event_generator():
         message_id = str(uuid.uuid4())

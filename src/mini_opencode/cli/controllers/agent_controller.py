@@ -34,6 +34,7 @@ from mini_opencode.config.memory_config import (
 )
 from mini_opencode.services import MemoryService
 from mini_opencode.services.memory.tiered_memory import TieredMemoryManager
+from mini_opencode.services.multimodal import get_multimodal_processor
 from mini_opencode.tools.mcp.mcp_manager import get_mcp_manager
 from mini_opencode.tools.sandbox.manager import SandboxManager, get_sandbox_manager
 
@@ -73,6 +74,9 @@ class AgentController:
 
         self._current_user_message: HumanMessage | None = None
         self._current_ai_message: AIMessage | None = None
+
+        # Multi-modal processor
+        self._multimodal_processor = get_multimodal_processor()
 
     @property
     def is_generating(self) -> bool:
@@ -231,8 +235,11 @@ class AgentController:
 
         # Add to tiered short-term memory
         if self._tiered_memory:
+            text_content = self._multimodal_processor.extract_text_from_content(
+                user_message.content
+            )
             self._tiered_memory.add_message(
-                user_message.content,
+                text_content,
                 metadata={'role': 'human', 'session_id': self._session_id},
             )
 
@@ -584,13 +591,16 @@ class AgentController:
                     if isinstance(self._current_ai_message.content, str)
                     else str(self._current_ai_message.content)
                 )
+                user_text = self._multimodal_processor.extract_text_from_content(
+                    self._current_user_message.content
+                )
                 self._tiered_memory.add_message(
                     ai_content,
                     metadata={'role': 'assistant', 'session_id': self._session_id},
                 )
                 # Also persist to long-term memory
                 combined = (
-                    f"User: {self._current_user_message.content}\n"
+                    f"User: {user_text}\n"
                     f"Assistant: {ai_content}"
                 )
                 await self._tiered_memory.add_to_long_term(

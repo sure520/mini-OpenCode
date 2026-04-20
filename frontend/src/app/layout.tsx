@@ -1,17 +1,23 @@
 import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { JetBrains_Mono, DM_Sans } from "next/font/google";
 import { CopilotKit } from "@copilotkit/react-core";
-import "@copilotkit/react-ui/styles.css";
+import "@copilotkit/react-core/v2/styles.css";
 import "./globals.css";
+import { EditorProvider } from "@/contexts/EditorContext";
+import { ChatProvider } from "@/contexts/ChatContext";
+import { PanelProvider } from "@/contexts/PanelContext";
+import { TerminalProvider } from "@/contexts/TerminalContext";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
+const jetbrainsMono = JetBrains_Mono({
+  variable: "--font-jetbrains-mono",
   subsets: ["latin"],
+  display: "swap",
 });
 
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
+const dmSans = DM_Sans({
+  variable: "--font-dm-sans",
   subsets: ["latin"],
+  display: "swap",
 });
 
 export const metadata: Metadata = {
@@ -21,17 +27,26 @@ export const metadata: Metadata = {
 
 export default function RootLayout({
   children,
-}: Readonly<{
-  children: React.ReactNode;
-}>) {
+}: Readonly<{ children: React.ReactNode }>) {
   return (
     <html
       lang="en"
-      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      className={`${jetbrainsMono.variable} ${dmSans.variable} h-full`}
     >
-      <body className="min-h-full flex flex-col bg-gray-950 text-gray-100">
+      <body
+        className="min-h-full flex flex-col"
+        style={{ fontFamily: "var(--font-dm-sans), sans-serif" }}
+      >
         <CopilotKit runtimeUrl="/api/copilotkit" agent="coding_agent">
-          {children}
+          <EditorProvider>
+            <ChatProvider>
+              <PanelProvider>
+                <TerminalProvider>
+                  {children}
+                </TerminalProvider>
+              </PanelProvider>
+            </ChatProvider>
+          </EditorProvider>
         </CopilotKit>
       </body>
     </html>

@@ -1,19 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { TerminalClient, type TerminalMessage, type ConnectionState } from "@/lib/ws";
+import { useTerminal } from "@/contexts/TerminalContext";
+import type { TerminalMessage } from "@/lib/ws";
 
-/** Terminal view component using WebSocket.
- *
- * When the backend is unavailable, displays a friendly message
- * instead of flooding the console with errors.
- */
+/** Terminal view component using shared WebSocket client from TerminalContext. */
 export default function TerminalView() {
   const terminalRef = useRef<HTMLDivElement>(null);
   const [output, setOutput] = useState<string>("$ Welcome to mini-OpenCode terminal\n");
   const [input, setInput] = useState("");
-  const [connectionState, setConnectionState] = useState<ConnectionState>("disconnected");
-  const clientRef = useRef<TerminalClient | null>(null);
+  const { client, connectionState } = useTerminal();
 
   const handleMessage = useCallback((msg: TerminalMessage) => {
     if (msg.type === "output") {
@@ -29,38 +25,40 @@ export default function TerminalView() {
     }
   }, []);
 
+  // Subscribe to messages from the shared client
   useEffect(() => {
-    const client = new TerminalClient();
-    clientRef.current = client;
+    const unsubscribe = client.subscribe(handleMessage);
+    return unsubscribe;
+  }, [client, handleMessage]);
 
-    client.connect(handleMessage, undefined, setConnectionState);
-
-    return () => {
-      client.disconnect();
-    };
-  }, [handleMessage]);
+  // Auto-scroll to bottom
+  useEffect(() => {
+    if (terminalRef.current) {
+      terminalRef.current.scrollTop = terminalRef.current.scrollHeight;
+    }
+  }, [output]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!input.trim()) return;
 
     setOutput((prev) => prev + `$ ${input}\n`);
-    clientRef.current?.execute(input);
+    client.execute(input);
     setInput("");
   };
 
   const handleRetry = () => {
-    clientRef.current?.resetReconnect();
+    client.resetReconnect();
   };
 
   const statusColor =
     connectionState === "connected"
-      ? "bg-green-500"
+      ? "var(--color-success)"
       : connectionState === "connecting"
-        ? "bg-yellow-500 animate-pulse"
+        ? "var(--color-warning)"
         : connectionState === "failed"
-          ? "bg-red-500"
-          : "bg-gray-500";
+          ? "var(--color-error)"
+          : "var(--color-text-muted)";
 
   const statusText =
     connectionState === "connected"
@@ -72,17 +70,44 @@ export default function TerminalView() {
           : "Disconnected";
 
   return (
-    <div className="flex h-full flex-col bg-gray-950 font-mono text-sm">
+    <div
+      className="flex h-full flex-col text-sm"
+      style={{
+        background: "var(--color-surface-0)",
+        fontFamily: "var(--font-jetbrains-mono)",
+      }}
+    >
       {/* Status bar */}
-      <div className="flex items-center justify-between border-b border-gray-800 px-3 py-1 text-xs text-gray-400">
+      <div
+        className="flex items-center justify-between px-3 py-1 text-xs"
+        style={{
+          borderBottom: "1px solid var(--color-surface-3)",
+          color: "var(--color-text-muted)",
+        }}
+      >
         <div className="flex items-center gap-2">
-          <span className={`inline-block h-2 w-2 rounded-full ${statusColor}`} />
+          <span
+            className={connectionState === "connecting" ? "animate-pulse" : ""}
+            style={{
+              display: "inline-block",
+              width: "8px",
+              height: "8px",
+              borderRadius: "50%",
+              background: statusColor,
+            }}
+          />
           <span>{statusText}</span>
         </div>
         {connectionState === "failed" && (
           <button
             onClick={handleRetry}
-            className="rounded bg-gray-700 px-2 py-0.5 text-gray-300 hover:bg-gray-600"
+            className="rounded px-2 py-0.5 text-xs transition-colors"
+            style={{
+              background: "var(--color-surface-3)",
+              color: "var(--color-text-secondary)",
+              cursor: "pointer",
+              border: "none",
+            }}
           >
             Retry
           </button>
@@ -90,24 +115,52 @@ export default function TerminalView() {
       </div>
 
       {/* Terminal output */}
-      <div ref={terminalRef} className="flex-1 overflow-auto p-3 whitespace-pre-wrap text-gray-300">
+      <div
+        ref={terminalRef}
+        className="flex-1 overflow-auto whitespace-pre-wrap p-3"
+        style={{ color: "var(--color-text-secondary)" }}
+      >
         {output}
         {connectionState === "failed" && (
-          <div className="mt-2 text-yellow-400">
-            {'\n'}⚠ Backend server is not running. Start it with: <code className="rounded bg-gray-800 px-1">make api</code>
+          <div className="mt-2" style={{ color: "var(--color-warning)" }}>
+            {"\n"}⚠ Backend server is not running. Start it with:{" "}
+            <code
+              className="rounded px-1"
+              style={{ background: "var(--color-surface-2)" }}
+            >
+              make api
+            </code>
           </div>
         )}
       </div>
 
       {/* Input line */}
-      <form onSubmit={handleSubmit} className="flex items-center border-t border-gray-800 px-3 py-1">
-        <span className="mr-2 text-green-400">$</span>
+      <form
+        onSubmit={handleSubmit}
+        className="flex items-center px-3 py-1"
+        style={{ borderTop: "1px solid var(--color-surface-3)" }}
+      >
+        <span className="mr-2" style={{ color: "var(--color-success)" }}>
+          $
+        </span>
         <input
           type="text"
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          className="flex-1 bg-transparent text-gray-200 outline-none"
-          placeholder={connectionState === "connected" ? "Type a command..." : "Waiting for connection..."}
+          className="flex-1 bg-transparent outline-none terminal-input"
+          style={{
+            color: "var(--color-text-primary)",
+            fontFamily: "var(--font-jetbrains-mono)",
+            fontSize: "13px",
+            borderRadius: "var(--radius-sm)",
+            padding: "2px 4px",
+            transition: "box-shadow var(--transition-fast)",
+          }}
+          placeholder={
+            connectionState === "connected"
+              ? "Type a command..."
+              : "Waiting for connection..."
+          }
           disabled={connectionState !== "connected"}
         />
       </form>

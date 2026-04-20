@@ -5,6 +5,41 @@ from textual.widgets import Button, TextArea
 
 from mini_opencode.cli.components.terminal.terminal_view import TerminalView
 
+
+def parse_image_paths(text: str) -> tuple[str, list[str]]:
+    """Parse image paths from user input text.
+
+    Supports the /image <path> command syntax.
+    Multiple /image commands can be used.
+
+    Args:
+        text: The user input text.
+
+    Returns:
+        Tuple of (cleaned_text, image_paths).
+
+    Examples:
+        >>> parse_image_paths("/image screenshot.png What is this?")
+        ('What is this?', ['screenshot.png'])
+        >>> parse_image_paths("Look at /image a.png and /image b.png")
+        ('Look at  and ', ['a.png', 'b.png'])
+    """
+    import re
+
+    image_paths: list[str] = []
+    # Match /image <path> patterns - support both quoted and unquoted paths
+    pattern = r'/image\s+(?:"([^"]+)"|\'([^\']+)\'|([^"\'\s]+))'
+
+    matches = re.findall(pattern, text)
+    for match in matches:
+        # match is a tuple of (double_quoted, single_quoted, unquoted)
+        path = match[0] or match[1] or match[2]
+        image_paths.append(path)
+
+    # Remove /image commands from text
+    cleaned = re.sub(pattern, '', text).strip()
+    return cleaned, image_paths
+
 class ChatTextArea(TextArea):
     """Custom TextArea that captures Enter and Shift+Enter keys."""
 
@@ -28,11 +63,12 @@ class ChatTextArea(TextArea):
 
 
 class ChatInput(Container):
-    """Custom input for chat with multi-line support and send/stop button"""
+    """Custom input for chat with multi-line support, send/stop button, and image support."""
 
     class Submitted(Message):
-        def __init__(self, value: str) -> None:
+        def __init__(self, value: str, image_paths: list[str] | None = None) -> None:
             self.value = value
+            self.image_paths = image_paths or []
             super().__init__()
 
     class StopRequested(Message):
@@ -206,7 +242,9 @@ class ChatInput(Container):
 
     def action_submit(self) -> None:
         if self.text.strip() and not self._is_generating:
-            self.post_message(self.Submitted(self.text))
+            # Parse image paths from input
+            cleaned_text, image_paths = parse_image_paths(self.text)
+            self.post_message(self.Submitted(cleaned_text or self.text, image_paths))
             self.text = ""
 
     def action_newline(self) -> None:

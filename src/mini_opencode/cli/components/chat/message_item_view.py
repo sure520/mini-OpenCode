@@ -28,6 +28,20 @@ class MessageItemView(Static):
         width: 100%;
     }
 
+    MessageItemView .image-indicator {
+        color: $accent;
+        text-style: bold;
+        margin-top: 1;
+        width: 100%;
+    }
+
+    MessageItemView .image-detail {
+        color: $text-muted;
+        text-style: italic;
+        margin-left: 2;
+        width: 100%;
+    }
+
     MessageItemView.tool_calls_only {
         padding: 0 1;
     }
@@ -65,10 +79,9 @@ class MessageItemView(Static):
             if header:
                 yield Static(header, classes="message-header")
 
-        if isinstance(self.message.content, str):
-            text_content = self.message.content.strip() if self.message.content else ""
-        else:
-            text_content = ""
+        # Extract text and check for multi-modal content
+        text_content, image_count = self._extract_content_info()
+
         final_action = (
             isinstance(self.message, AIMessage)
             and text_content != ""
@@ -84,11 +97,43 @@ class MessageItemView(Static):
                 classes=f"message-content{' final' if final_action else ''}",
             )
 
+        # Show image indicator for multi-modal messages
+        if image_count > 0:
+            image_label = "image" if image_count == 1 else "images"
+            yield Static(
+                f"🖼️  {image_count} {image_label} attached",
+                classes="image-indicator",
+            )
+
         if isinstance(self.message, AIMessage):
             if self.message.tool_calls:
                 if text_content == "" and not self.display_header:
                     self.add_class("tool_calls_only")
                 yield from self._compose_tool_calls()
+
+    def _extract_content_info(self) -> tuple[str, int]:
+        """Extract text content and image count from message.
+
+        Returns:
+            Tuple of (text_content, image_count).
+        """
+        content = self.message.content
+        if isinstance(content, str):
+            return (content.strip() if content else "", 0)
+
+        if isinstance(content, list):
+            # Multi-modal content blocks
+            texts: list[str] = []
+            image_count = 0
+            for block in content:
+                if isinstance(block, dict):
+                    if block.get("type") == "text":
+                        texts.append(block.get("text", ""))
+                    elif block.get("type") == "image_url":
+                        image_count += 1
+            return ("\n".join(texts).strip(), image_count)
+
+        return ("", 0)
 
     def _compose_tool_calls(self) -> ComposeResult:
         """Compose tool calls for AIMessage"""
@@ -111,10 +156,7 @@ class MessageItemView(Static):
     def update_message(self, message: AnyMessage, update_tools: bool = True) -> None:
         """Update the message and its visual representation"""
         self.message = message
-        if isinstance(self.message.content, str):
-            text_content = self.message.content.strip() if self.message.content else ""
-        else:
-            text_content = ""
+        text_content, _ = self._extract_content_info()
 
         try:
             markdown = self.query_one("#markdown", Markdown)
