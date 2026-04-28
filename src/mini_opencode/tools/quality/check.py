@@ -34,6 +34,8 @@ def quality_check(
                 ["ruff", "check", path or "."],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 cwd="."
             )
             if ruff_result.returncode == 0:
@@ -54,6 +56,8 @@ def quality_check(
                 ["mypy", path or "src/"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 cwd="."
             )
             if mypy_result.returncode == 0:

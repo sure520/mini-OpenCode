@@ -110,6 +110,8 @@ def grep_tool(
             cmd,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,  # Don't raise on non-zero exit (no matches found)
         )
 

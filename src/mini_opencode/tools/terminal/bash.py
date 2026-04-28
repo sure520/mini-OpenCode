@@ -1,12 +1,17 @@
-"""Bash terminal tool for executing shell commands.
+"""Shell terminal tool for executing commands.
 
-This module provides a bash tool for executing commands either:
+This module provides a terminal tool for executing commands either:
 1. In a Docker sandbox (when enabled) - Secure, isolated execution
 2. Directly on the host (fallback) - With command filtering for safety
+
+Supports cross-platform execution:
+- Windows: PowerShell
+- Linux/macOS: Bash
 """
 
 import asyncio
 import re
+import sys
 import threading
 from typing import Any
 
@@ -16,15 +21,16 @@ from mini_opencode.config import get_config_section
 from mini_opencode.project import project
 from mini_opencode.tools.reminders import generate_reminders
 
-from .bash_terminal import BashTerminal
+from .terminal import CrossPlatformTerminal
 
 # Use a thread lock and global variable for the terminal instance
 # In a multi-user environment, this should ideally be stored in a session-specific context
 terminal_lock = threading.Lock()
-keep_alive_terminal: BashTerminal | None = None
+keep_alive_terminal: CrossPlatformTerminal | None = None
 
-# Dangerous command patterns that should be blocked
+# Dangerous command patterns that should be blocked (cross-platform)
 DANGEROUS_PATTERNS = [
+    # Unix/Linux dangerous patterns
     r"rm\s+-rf\s+/",           # 删除根目录
     r"mkfs\.\w+",              # 格式化文件系统
     r"dd\s+if=.*of=/dev",      # 直接写入设备
@@ -35,14 +41,43 @@ DANGEROUS_PATTERNS = [
     r"shutdown\s*-h\s+now",     # 立即关机
     r"reboot",                  # 重启系统
     r"poweroff",                # 关机
+    # Windows dangerous patterns
+    r"format\s+[C-Zc-z]:",     # 格式化硬盘
+    r"del\s+/[fqs]\s+/a",      # 强制删除所有文件
+    r"rmdir\s+/s\s+/q\s+\\",   # 删除根目录
+    r"shutdown\s*/s\s*/t\s+0",  # 立即关机
+    r"shutdown\s*/r",           # 重启系统
 ]
 
-# Allowed commands (white list)
-ALLOWED_COMMANDS = [
+# Unix/Linux allowed commands
+ALLOWED_COMMANDS_UNIX = [
     "ls", "cd", "mkdir", "rmdir", "touch", "cp", "mv", "cat",
-    "git", "python", "pip", "uv", "make", "npm", "yarn", "pnpm",
+    "git", "python", "python3", "pip", "pip3", "uv", "make", 
+    "npm", "yarn", "pnpm",
     "echo", "grep", "find", "head", "tail", "wc", "sort", "uniq",
     "tar", "zip", "unzip", "curl", "wget", "ping", "ps", "top",
+    "pwd", "whoami", "date", "uname", "which", "whereis",
+]
+
+# Windows PowerShell allowed commands
+ALLOWED_COMMANDS_WINDOWS = [
+    # PowerShell cmdlets
+    "Get-ChildItem", "gci", "ls", "dir",
+    "Set-Location", "sl", "cd",
+    "New-Item", "ni", "mkdir",
+    "Remove-Item", "ri", "rm", "del",
+    "Copy-Item", "cp", "copy",
+    "Move-Item", "mv", "move",
+    "Get-Content", "gc", "cat", "type",
+    "git", "python", "python3", "pip", "pip3", "uv", "make",
+    "npm", "yarn", "pnpm",
+    "Write-Output", "Write-Host", "echo", "Write-Error",
+    "Select-String", "sls", "findstr",
+    "Get-Location", "pwd",
+    "Get-Date", "date",
+    "Test-Path",
+    "Get-Process", "ps", "tasklist",
+    "ping",
 ]
 
 
@@ -74,6 +109,18 @@ def _get_sandbox_manager() -> Any:
     return _sandbox_manager
 
 
+def _is_windows() -> bool:
+    """Check if running on Windows."""
+    return sys.platform == "win32"
+
+
+def _get_allowed_commands() -> list[str]:
+    """Get allowed commands for current platform."""
+    if _is_windows():
+        return ALLOWED_COMMANDS_WINDOWS
+    return ALLOWED_COMMANDS_UNIX
+
+
 def is_dangerous_command(command: str) -> bool:
     """Check if a command is dangerous."""
     for pattern in DANGEROUS_PATTERNS:
@@ -86,7 +133,8 @@ def is_allowed_command(command: str) -> bool:
     """Check if a command is allowed."""
     # Extract the main command
     main_command = command.split()[0] if command.strip() else ""
-    return main_command in ALLOWED_COMMANDS
+    allowed_commands = _get_allowed_commands()
+    return main_command in allowed_commands
 
 
 @tool("bash")
@@ -97,7 +145,7 @@ def bash_tool(
     timeout: int | None = 60,
     use_sandbox: bool | None = None,
 ) -> str:
-    """Execute a standard bash command, optionally in a sandboxed environment.
+    """Execute a shell command, optionally in a sandboxed environment.
 
     Use this tool to perform:
     - Create directories
@@ -151,10 +199,10 @@ def bash_tool(
     with terminal_lock:
         try:
             if keep_alive_terminal is None:
-                keep_alive_terminal = BashTerminal(project.root_dir)
+                keep_alive_terminal = CrossPlatformTerminal(project.root_dir)
             elif reset_cwd:
                 keep_alive_terminal.close()
-                keep_alive_terminal = BashTerminal(project.root_dir)
+                keep_alive_terminal = CrossPlatformTerminal(project.root_dir)
 
             output = keep_alive_terminal.execute(command, timeout=timeout)
         except Exception as e:

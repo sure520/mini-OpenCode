@@ -285,7 +285,7 @@ class AgentController:
             async for event_type, chunk in self._coding_agent.astream(
                 {"messages": [user_message]},
                 stream_mode=["messages", "updates"],
-                config={"recursion_limit": 100, "thread_id": "thread_1"},
+                config={"recursion_limit": 150, "thread_id": "thread_1"},
             ):
                 if self._cancelled:
                     break
@@ -381,7 +381,7 @@ class AgentController:
             async for chunk in compiled.astream(
                 initial_state,
                 stream_mode="updates",
-                config={"recursion_limit": 50},
+                config={"recursion_limit": 75},
             ):
                 if self._cancelled:
                     break

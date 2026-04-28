@@ -4,6 +4,7 @@ from typing import Any
 
 from langchain.agents import create_agent
 from langchain.tools import BaseTool
+from langchain.agents.middleware import SummarizationMiddleware
 from langgraph.checkpoint.memory import MemorySaver
 
 from mini_opencode import project
@@ -155,5 +156,6 @@ def create_coding_agent_for_debug(config: dict[str, Any]) -> Any:
     Returns:
         The coding agent.
     """
-    project.root_dir = os.getenv('PROJECT_ROOT', os.getcwd())
+    # Use the centralized project initialization
+    # project module already handles PROJECT_ROOT env var on import
     return create_coding_agent(debug=True)

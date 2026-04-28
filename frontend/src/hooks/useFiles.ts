@@ -90,6 +90,8 @@ export function useFileActions() {
         // Update editor content and mark as saved
         editorDispatch({ type: "UPDATE_CONTENT", path, content });
         editorDispatch({ type: "MARK_SAVED", path });
+        // Trigger file tree refresh to show new/updated files
+        editorDispatch({ type: "FILE_TREE_REFRESH" });
       }
       return result.data?.message || result.error || "Write failed";
     },
@@ -141,6 +143,8 @@ export function useFileActions() {
           });
           editorDispatch({ type: "MARK_SAVED", path });
         }
+        // Trigger file tree refresh
+        editorDispatch({ type: "FILE_TREE_REFRESH" });
       }
       return result.data?.message || result.error || "Edit failed";
     },

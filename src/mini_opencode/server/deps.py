@@ -45,9 +45,13 @@ _session_id: str = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
 
 def _init_project_root() -> None:
     """Ensure the project root is set from environment or current directory."""
-    if not project.root_dir:
-        import os
+    import os
 
+    # Use the centralized project.set_root_dir() method
+    # This will handle validation and environment variable reading
+    if not project.root_dir:
+        # This case should not happen with lazy initialization,
+        # but keep for safety
         project.root_dir = os.getenv('PROJECT_ROOT', os.getcwd())
 
 

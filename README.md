@@ -27,6 +27,7 @@
 - **🔄 DAG Workflow Orchestration**: Automated "Plan-Code-Test-Fix" loop with conditional transitions and up to 3 iteration cycles for self-healing code generation.
 - **🧠 Tiered Memory System**: Three-layer memory architecture (Short-term/Working/Long-term) with time decay algorithms and importance scoring, powered by Mem0.
 - **🔒 Sandbox Security**: Docker container isolation for safe command execution with resource limits (CPU/Memory/Disk) and network isolation.
+- **🔐 MCP Security Governance**: Comprehensive Model Context Protocol server management with audit logging, permission control, and security validation.
 
 ### Tools & Extensions
 - **🛠️ Comprehensive Toolset**: Includes tools for file operations (`read`, `write`, `edit`), filesystem navigation (`ls`, `tree`, `grep`), terminal commands (`bash`), web search (`tavily`), and web crawling (`firecrawl`).
@@ -69,7 +70,8 @@
 - **Python 3.12** or higher
 - **[uv](https://github.com/astral-sh/uv)** package manager (highly recommended for dependency management)
 - **Node.js 18+** (required for web frontend)
-- API Keys for LLM (DeepSeek, Doubao) and optional web tools (Tavily, Firecrawl)
+- API Keys for LLM (DeepSeek, Doubao, Kimi) and optional web tools (Tavily, Firecrawl)
+- **Docker** (optional, for sandbox execution)
 
 ## 📦 Installation
 
@@ -133,6 +135,11 @@ uv run -m mini_opencode /absolute/path/to/target/project
 python -m mini_opencode /absolute/path/to/target/project
 ```
 
+**Slash Commands (TUI Mode)**:
+- `/clear` - Clear the chat history.
+- `/resume` - Resume the last session.
+- `/exit` - Exit the application.
+
 ### Web Mode (Browser)
 Start the FastAPI backend and Next.js frontend:
 ```bash
@@ -156,11 +163,6 @@ Start the LangGraph development server to visualize and interact with the agent:
 make dev
 ```
 Then open [https://smith.langchain.com/studio/?baseUrl=http://127.0.0.1:2024](https://smith.langchain.com/studio/?baseUrl=http://127.0.0.1:2024) in your browser.
-
-### Slash Commands (TUI Mode)
-- `/clear` - Clear the chat history.
-- `/resume` - Resume the last session.
-- `/exit` - Exit the application.
 
 ## 🏗️ Project Structure
 

@@ -44,7 +44,24 @@ export interface StatusResponse {
   version: string;
 }
 
+export interface ProjectRootResponse {
+  project_root: string;
+}
+
+export interface SetProjectRootResponse {
+  project_root: string;
+  message: string;
+}
+
 export const getStatus = () => apiFetch<StatusResponse>("/api/status");
+
+export const getProjectRoot = () => apiFetch<ProjectRootResponse>("/api/project-root");
+
+export const setProjectRoot = (path: string) =>
+  apiFetch<SetProjectRootResponse>("/api/project-root", {
+    method: "POST",
+    body: JSON.stringify({ path }),
+  });
 
 // --- Sessions ---
 

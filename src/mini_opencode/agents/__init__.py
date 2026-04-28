@@ -1,6 +1,15 @@
-from .coding_agent import create_coding_agent
+﻿from .coding_agent import create_coding_agent
 from .middleware import MemoryMiddleware
 from .state import CodingAgentState, MultiAgentState
+from .subagents_workflow import (
+    SubagentName,
+    SubagentsState,
+    SubagentsWorkflowRunner,
+    build_subagents_workflow,
+    create_dispatch_tools,
+    create_subagent_tools,
+    create_subagents_for_debug,
+)
 from .types import (
     CoordinationPhase,
     CoordinationState,
@@ -33,14 +42,17 @@ from .workflow import (
 )
 
 __all__ = [
-    # Agent factory
     "create_coding_agent",
-    # Middleware
     "MemoryMiddleware",
-    # State classes
     "CodingAgentState",
     "MultiAgentState",
-    # Types
+    "SubagentName",
+    "SubagentsState",
+    "SubagentsWorkflowRunner",
+    "build_subagents_workflow",
+    "create_dispatch_tools",
+    "create_subagent_tools",
+    "create_subagents_for_debug",
     "CoordinationPhase",
     "CoordinationState",
     "ParentTask",
@@ -49,13 +61,11 @@ __all__ = [
     "TaskStatus",
     "TaskType",
     "WorkerResult",
-    # Workers
     "BaseWorker",
     "CoderWorker",
     "DebuggerWorker",
     "ManagerAgent",
     "TesterWorker",
-    # Workflow
     "MAX_FIX_ITERATIONS",
     "CodingWorkflowRunner",
     "build_coding_workflow",

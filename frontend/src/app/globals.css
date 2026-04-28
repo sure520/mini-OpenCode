@@ -117,6 +117,116 @@ body {
   font-family: var(--font-dm-sans), sans-serif;
 }
 
+/* CopilotKit Markdown rendering fixes */
+/* Ensure prose styles render well on dark backgrounds */
+[data-testid="copilot-assistant-message"] {
+  color: var(--color-text-primary);
+}
+
+/* Code blocks inside chat messages */
+[data-testid="copilot-assistant-message"] pre {
+  background: var(--color-surface-0) !important;
+  border: 1px solid var(--color-surface-3);
+  border-radius: var(--radius-md);
+  padding: 12px;
+  margin: 8px 0;
+  overflow-x: auto;
+  font-family: var(--font-jetbrains-mono), monospace;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* Inline code */
+[data-testid="copilot-assistant-message"] code {
+  font-family: var(--font-jetbrains-mono), monospace;
+  font-size: 12px;
+}
+[data-testid="copilot-assistant-message"] :not(pre) > code {
+  background: var(--color-surface-2);
+  color: var(--color-primary);
+  padding: 1px 5px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+}
+
+/* Headings */
+[data-testid="copilot-assistant-message"] h1,
+[data-testid="copilot-assistant-message"] h2,
+[data-testid="copilot-assistant-message"] h3,
+[data-testid="copilot-assistant-message"] h4 {
+  color: var(--color-text-primary);
+  font-weight: 600;
+  margin-top: 12px;
+  margin-bottom: 6px;
+}
+[data-testid="copilot-assistant-message"] h1 { font-size: 18px; }
+[data-testid="copilot-assistant-message"] h2 { font-size: 15px; }
+[data-testid="copilot-assistant-message"] h3 { font-size: 13px; }
+
+/* Lists */
+[data-testid="copilot-assistant-message"] ul,
+[data-testid="copilot-assistant-message"] ol {
+  padding-left: 20px;
+  margin: 4px 0;
+}
+[data-testid="copilot-assistant-message"] li {
+  margin: 2px 0;
+}
+
+/* Links */
+[data-testid="copilot-assistant-message"] a {
+  color: var(--color-primary);
+  text-decoration: underline;
+}
+[data-testid="copilot-assistant-message"] a:hover {
+  color: var(--color-primary-dim);
+}
+
+/* Blockquotes */
+[data-testid="copilot-assistant-message"] blockquote {
+  border-left: 3px solid var(--color-primary);
+  padding-left: 12px;
+  margin: 8px 0;
+  color: var(--color-text-secondary);
+}
+
+/* Horizontal rule */
+[data-testid="copilot-assistant-message"] hr {
+  border: none;
+  border-top: 1px solid var(--color-surface-3);
+  margin: 12px 0;
+}
+
+/* Tables */
+[data-testid="copilot-assistant-message"] table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 8px 0;
+  font-size: 12px;
+}
+[data-testid="copilot-assistant-message"] th,
+[data-testid="copilot-assistant-message"] td {
+  border: 1px solid var(--color-surface-3);
+  padding: 6px 8px;
+  text-align: left;
+}
+[data-testid="copilot-assistant-message"] th {
+  background: var(--color-surface-2);
+  font-weight: 600;
+}
+
+/* Strong/bold text */
+[data-testid="copilot-assistant-message"] strong {
+  color: var(--color-text-primary);
+  font-weight: 600;
+}
+
+/* Pulse animation for status dots */
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.5; }
+}
+
 /* Panel divider gradient */
 .panel-divider {
   background: linear-gradient(

@@ -10,7 +10,7 @@ import {
   AlertCircle,
 } from "lucide-react";
 import { useEditor } from "@/contexts/EditorContext";
-import { listDirectory, readFile } from "@/lib/api";
+import { listDirectory, readFile, getProjectRoot } from "@/lib/api";
 import LoadingSpinner from "@/components/common/LoadingSpinner";
 
 // ── Types ────────────────────────────────────────────
@@ -73,7 +73,11 @@ function parseItems(items: string[], parentPath: string): TreeNode[] {
     // Skip hidden files starting with .
     // (keep dotfiles like .env, .gitignore)
 
-    const fullPath = parentPath === "." ? name : `${parentPath}/${name}`;
+    // Build full path - handle both absolute and relative paths
+    const fullPath = parentPath === "." || parentPath === "" 
+      ? name 
+      : `${parentPath}/${name}`;
+    
     nodes.push({
       name,
       path: fullPath,
@@ -237,14 +241,76 @@ export default function FileTree() {
   const [loading, setLoading] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [initialLoading, setInitialLoading] = useState(true);
+  const [projectRoot, setProjectRoot] = useState<string | null>(null);
 
-  // Load root directory on mount
+  // Load project root on mount
   useEffect(() => {
     let cancelled = false;
 
+    async function loadProjectRoot() {
+      const result = await getProjectRoot();
+      if (cancelled) return;
+
+      if (result.error || !result.data) {
+        setError(result.error || "Failed to load project root");
+        setInitialLoading(false);
+        return;
+      }
+
+      setProjectRoot(result.data.project_root);
+    }
+
+    loadProjectRoot();
+    return () => { cancelled = true; };
+  }, []);
+
+  // Load root directory when project root is available OR when refresh is triggered
+  useEffect(() => {
+    if (!projectRoot) return;
+
+    const currentRoot = projectRoot; // Capture for closure
+    const currentExpanded = new Set(expanded); // Capture expanded state
+    let cancelled = false;
+
+    // Helper: Refresh children of expanded directories
+    async function refreshExpandedNodes(
+      nodes: TreeNode[],
+      expandedPaths: Set<string>,
+      parentPath: string
+    ): Promise<TreeNode[]> {
+      const refreshed: TreeNode[] = [];
+
+      for (const node of nodes) {
+        if (cancelled) return refreshed;
+        if (node.type === "directory" && expandedPaths.has(node.path)) {
+          // Reload children for expanded directories
+          const result = await listDirectory(node.path);
+          if (result.data) {
+            const children = parseItems(result.data.items, node.path);
+            // Recursively refresh subdirectories
+            const refreshedChildren = await refreshExpandedNodes(
+              children,
+              expandedPaths,
+              node.path
+            );
+            refreshed.push({
+              ...node,
+              children: refreshedChildren,
+              loaded: true,
+            });
+          }
+        } else {
+          refreshed.push(node);
+        }
+      }
+
+      return refreshed;
+    }
+
     async function loadRoot() {
       setInitialLoading(true);
-      const result = await listDirectory(".");
+      const result = await listDirectory(currentRoot);
+      
       if (cancelled) return;
 
       if (result.error || !result.data) {
@@ -253,15 +319,21 @@ export default function FileTree() {
         return;
       }
 
-      const nodes = parseItems(result.data.items, ".");
-      setRoots(nodes);
-      setError(null);
-      setInitialLoading(false);
+      const nodes = parseItems(result.data.items, currentRoot);
+      
+      // Re-load children for expanded directories to reflect new files
+      const refreshedNodes = await refreshExpandedNodes(nodes, currentExpanded, currentRoot);
+      
+      if (!cancelled) {
+        setRoots(refreshedNodes);
+        setError(null);
+        setInitialLoading(false);
+      }
     }
 
     loadRoot();
     return () => { cancelled = true; };
-  }, []);
+  }, [projectRoot, state.refreshCounter]); // Re-run when refreshCounter changes
 
   // Toggle directory expand/collapse
   const handleToggle = useCallback(

@@ -9,6 +9,9 @@ This module creates and configures the FastAPI application with:
 import os
 from contextlib import asynccontextmanager
 from typing import Any
+from dotenv import load_dotenv
+load_dotenv()
+
 
 import structlog
 import uvicorn

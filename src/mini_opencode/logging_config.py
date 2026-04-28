@@ -4,6 +4,7 @@
 这对于TUI应用至关重要，因为HTTP日志会干扰终端界面渲染。
 """
 import logging
+import os
 import sys
 
 import structlog
@@ -29,6 +30,9 @@ SUPPRESSED_LOGGERS = [
     # Mem0相关
     "mem0",
     "mem0ai",
+    # LangGraph开发服务器文件监听（检查点文件刷新触发）
+    "watchfiles",
+    "watchfiles.main",
 ]
 
 

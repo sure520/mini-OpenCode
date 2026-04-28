@@ -19,17 +19,30 @@ mini-OpenCode is a lightweight, experimental AI Coding Agent inspired by Deer-Co
   - **Working Memory**: Task context (24h expiry, capacity: 10)
   - **Long-term Memory**: Integrated **Mem0** for permanent storage with time decay and importance scoring
 - **Sandbox Execution**: Docker container isolation (`src/mini_opencode/tools/sandbox/`) for safe command execution with resource limits and network isolation.
-- **UI Layer**: A terminal-based interface built with **Textual** (`src/mini_opencode/cli/`), providing streaming responses and interactive components.
+- **Dual Interface Layer**:
+  - **TUI**: Terminal-based interface built with **Textual** (`src/mini_opencode/cli/`)
+  - **Web**: FastAPI backend + Next.js frontend with **CopilotKit** integration (`src/mini_opencode/server/`)
 - **Tooling System**: A modular toolset in `src/mini_opencode/tools/` covering file I/O, filesystem navigation, shell execution, sandbox, and web research.
 - **Skills System**: A dynamic system (`src/mini_opencode/skills/`) that loads specialized instructions and resources from the `skills/` directory to enhance agent capabilities.
+- **MCP Security Governance**: Comprehensive MCP server management with audit logging, permission control, and security validation (`src/mini_opencode/tools/mcp/`).
 
 ### UI Components
-The UI layer includes several key components:
+
+#### TUI Components (Textual)
+The TUI layer includes several key components:
 - **TerminalView**: Displays terminal output with mouse selection support (click and drag to select content)
 - **ResizeGrip**: A draggable handle for resizing the terminal area vertically (hover to show, drag to resize)
 - **ChatView**: Chat interface for interacting with the AI agent
 - **EditorTabs**: Tab-based code editor
 - **TodoListView**: Task management view
+
+#### Web Components (React + CopilotKit)
+The web frontend (`frontend/`) provides:
+- **Chat Interface**: CopilotKit-powered conversational UI with real-time streaming
+- **Monaco Editor**: VS Code-quality code editing with syntax highlighting and file tabs
+- **xterm.js Terminal**: Real-time terminal I/O via WebSocket connection
+- **Workflow Panel**: Visual DAG progress tracker for multi-agent task execution
+- **Todo Manager**: Interactive task list for tracking complex workflows
 
 ### Task Cancellation Architecture
 The application implements a robust task cancellation mechanism:
@@ -46,8 +59,11 @@ The project uses **uv** as its primary package manager.
 ### Development Commands
 - **Install Dependencies**: `uv sync` or `make install`
 - **Build Package**: `uv build`
-- **Run CLI**: `python -m mini_opencode <target_directory>`
+- **Run CLI (TUI Mode)**: `python -m mini_opencode <target_directory>`
 - **Run Dev Server**: `make dev` (starts LangGraph development server for visualization and debugging)
+- **Run API Server**: `make api` (starts FastAPI backend for web mode)
+- **Run Web Frontend**: `make web` (starts Next.js development server)
+- **Run Tests**: `pytest` or `make test` (runs 167+ unit tests)
 
 ## 3. Code Style
 mini-OpenCode follows strict Python coding standards to ensure reliability and maintainability.
@@ -64,16 +80,29 @@ mini-OpenCode follows strict Python coding standards to ensure reliability and m
 
 ## 4. Testing
 - **Framework**: pytest is configured with pytest-asyncio and pytest-cov for comprehensive testing.
-- **Coverage**: Core modules have complete unit tests, including text editor and cache modules.
+- **Coverage**: 167+ unit tests covering core modules including:
+  - Agent logic and workflow orchestration
+  - API endpoints (files, memory, sessions, status, AG-UI protocol)
+  - Tool implementations (sandbox, terminal, file operations)
+  - Memory system (tiered memory, decay algorithms)
+  - Multi-agent coordination and worker agents
+  - MCP security and audit logging
 - **Validation**: Developers can run tests with `pytest` and use LangGraph Studio (`make dev`) for tracing and debugging agent logic.
+- **Test Reports**: HTML coverage reports available via `pytest --cov-report=html`
 
 ## 5. Security
 - **Credential Management**: API keys and sensitive tokens must be stored in a `.env` file or environment variables, never hardcoded.
 - **Path Safety**: Tools (like `read`, `write`, `edit`) strictly validate that paths are absolute to prevent accidental operations outside the intended project context.
 - **Tool Execution**: The `bash` tool executes shell commands; agents should exercise caution and avoid destructive operations unless explicitly requested.
+- **MCP Security Governance**:
+  - **Audit Logging**: All MCP tool calls are logged with timestamps, parameters, and results to `.logs/mcp_audit/`
+  - **Permission Control**: Configurable allowlist/denylist for MCP tools and servers
+  - **Security Validation**: Input sanitization and output validation for all MCP interactions
+  - **Compliance**: Detailed documentation in `docs/MCP_SECURITY_GOVERNANCE.md` and `docs/MCP_SECURITY_QUICK_REF.md`
+- **Sandbox Isolation**: Docker containers provide resource limits and network isolation for untrusted code execution
 
 ## 6. Configuration
-- **Application Config**: Managed via `config.yaml` (see `config.example.yaml` for a template). This file controls model selection (DeepSeek, Doubao, Kimi), tool activation, MCP server integrations, and memory settings.
+- **Application Config**: Managed via `config.yaml` (see `config.example.yaml` for a template). This file controls model selection (DeepSeek, Doubao, Kimi), tool activation, MCP server integrations, memory settings, and sandbox configuration.
 - **Environment**: `.env` file handles API keys for LLM providers, web tools (Tavily, Firecrawl), and Mem0 memory service (OpenAI API key).
 - **Agent State**: Persistent state is managed through LangGraph checkpointers, allowing session resumption.
 - **Memory Configuration**: Tiered memory system can be configured via `config.yaml`:
@@ -86,3 +115,10 @@ mini-OpenCode follows strict Python coding standards to ensure reliability and m
   - Set resource limits (CPU, memory, disk, pids)
   - Configure network isolation mode
   - Specify custom Docker image
+
+## 7. Web Architecture
+- **FastAPI Backend**: RESTful API server (`src/mini_opencode/server/`) providing endpoints for agent interaction, file operations, memory management, session control, and terminal I/O.
+- **AG-UI Protocol**: Server-Sent Events (SSE) streaming implementation for real-time agent responses, compatible with CopilotKit frontend.
+- **Next.js Frontend**: Modern web application (`frontend/`) with React components for chat, code editing (Monaco), terminal (xterm.js), task management, and workflow visualization.
+- **WebSocket Support**: Real-time terminal I/O and streaming communication between frontend and backend.
+- **API Proxy**: Next.js configured with API rewrites to proxy requests to FastAPI backend during development.

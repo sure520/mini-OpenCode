@@ -27,10 +27,25 @@ setup(
         'langchain-mcp-adapters>=0.2.1',
         'langchain-tavily>=0.2.16',
         'langgraph>=1.0.6',
+        'mem0ai>=1.0.0',
         'pexpect>=4.9.0',
         'PyYAML>=6.0.1',
         'structlog>=25.5.0',
         'textual>=7.3.0',
+        # Server dependencies (FastAPI backend)
+        'fastapi>=0.115.0',
+        'uvicorn[standard]>=0.34.0',
+        'websockets>=14.0',
+        'sse-starlette>=2.0',
+        'ag-ui-protocol>=0.1.15',
+        # Additional dependencies
+        'httpx>=0.28.0',
+        'pydantic>=2.0.0',
+        'pydantic-settings>=2.0.0',
+        'python-dotenv>=1.0.0',
+        'python-multipart>=0.0.20',
+        'tiktoken>=0.12.0',
+        'json-repair>=0.44.0',
     ],
     extras_require={
         'dev': [

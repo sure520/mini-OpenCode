@@ -12,6 +12,8 @@ import BottomPanel from "@/components/layout/BottomPanel";
 import { useCopilotIntegration } from "@/hooks/useCopilotIntegration";
 import { useFileActions } from "@/hooks/useFiles";
 import { useTerminalActions } from "@/hooks/useTerminal";
+import { useToolRenderers } from "@/hooks/useToolRenderers";
+import { useAgentStatusTracker } from "@/hooks/useAgentStatusTracker";
 
 export default function Home() {
   const { state: panelState, dispatch: panelDispatch } = usePanel();
@@ -20,6 +22,10 @@ export default function Home() {
   useCopilotIntegration();
   useFileActions();
   useTerminalActions();
+  useToolRenderers();
+
+  // Agent status tracker component (renders nothing, syncs status to ChatContext)
+  const AgentStatusTracker = useAgentStatusTracker();
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -77,6 +83,7 @@ export default function Home() {
             >
               <ErrorBoundary>
                 <ChatPanel />
+                <AgentStatusTracker />
               </ErrorBoundary>
             </div>
           )}

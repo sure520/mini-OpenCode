@@ -21,6 +21,7 @@ export interface EditorState {
   openFiles: FileTab[];
   fileContents: Map<string, string>;
   unsavedFiles: Set<string>;
+  refreshCounter: number; // Increment to trigger file tree refresh
 }
 
 export type EditorAction =
@@ -28,7 +29,8 @@ export type EditorAction =
   | { type: "CLOSE_FILE"; path: string }
   | { type: "SET_ACTIVE_FILE"; path: string }
   | { type: "UPDATE_CONTENT"; path: string; content: string }
-  | { type: "MARK_SAVED"; path: string };
+  | { type: "MARK_SAVED"; path: string }
+  | { type: "FILE_TREE_REFRESH" }; // Trigger file tree refresh
 
 // ── Reducer ────────────────────────────────────────────
 
@@ -37,6 +39,7 @@ const initialState: EditorState = {
   openFiles: [],
   fileContents: new Map(),
   unsavedFiles: new Set(),
+  refreshCounter: 0,
 };
 
 function editorReducer(state: EditorState, action: EditorAction): EditorState {
@@ -113,6 +116,13 @@ function editorReducer(state: EditorState, action: EditorAction): EditorState {
         ...state,
         openFiles: newFiles,
         unsavedFiles: newUnsaved,
+      };
+    }
+
+    case "FILE_TREE_REFRESH": {
+      return {
+        ...state,
+        refreshCounter: state.refreshCounter + 1,
       };
     }
 

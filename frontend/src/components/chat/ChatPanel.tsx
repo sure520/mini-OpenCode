@@ -9,12 +9,67 @@
  * Theming: v2 uses Tailwind-based `cpk:` utility classes internally.
  * We apply CSS variable overrides at the container level so that
  * CopilotKit's default palette blends with the project's design tokens.
+ *
+ * Toolbar fix: CopilotKit's default `shouldShowToolbar` logic checks
+ * `isLatestAssistantMessage` by comparing the message id against the
+ * *last* message in the array. When a ToolMessage follows an assistant
+ * message (after a tool call completes), the assistant message is no
+ * longer the last message, causing the toolbar (copy button) to appear
+ * prematurely while the agent is still running. We override this via
+ * the `children` render prop to check `!isRunning` instead.
  */
 
 import { CopilotChat } from "@copilotkit/react-core/v2";
 // v2 styles are imported once in app/layout.tsx via @copilotkit/react-core/v2/styles.css
 import { useChat } from "@/contexts/ChatContext";
 import type React from "react";
+
+/**
+ * Custom render prop for CopilotChatAssistantMessage.
+ *
+ * Fixes the premature toolbar (copy button) visibility during tool calls.
+ * See module-level comment for the full explanation.
+ *
+ * eslint-disable-next-line @typescript-eslint/no-explicit-any -- slot render prop has complex internal types
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const assistantMessageChildren = (props: any) => {
+  const {
+    markdownRenderer,
+    toolbar,
+    toolCallsView,
+    toolbarVisible,
+    isRunning,
+    message,
+  }: {
+    markdownRenderer: React.ReactNode;
+    toolbar: React.ReactNode;
+    toolCallsView: React.ReactNode;
+    toolbarVisible: boolean;
+    isRunning: boolean;
+    message: { id: string; content?: string };
+  } = props;
+
+  // Override: hide toolbar while the agent is still running, regardless
+  // of whether this message is the "latest" in the array (ToolMessages
+  // can appear after assistant messages, breaking the default check).
+  const showToolbar = toolbarVisible && !isRunning;
+
+  return (
+    <div
+      data-copilotkit
+      data-testid="copilot-assistant-message"
+      className="copilotKitMessage copilotKitAssistantMessage"
+      data-message-id={message.id}
+    >
+      <div className="cpk:prose cpk:max-w-full cpk:break-words cpk:dark:prose-invert">
+        {markdownRenderer}
+      </div>
+      {toolCallsView}
+      {showToolbar && toolbar}
+    </div>
+  );
+};
 
 export default function ChatPanel() {
   const { state: chatState, dispatch: chatDispatch } = useChat();
@@ -86,6 +141,14 @@ export default function ChatPanel() {
             chatInputPlaceholder: "Ask me anything about your code…",
           }}
           className="h-full"
+          chatView={{
+            messageView: {
+              // eslint-disable-next-line @typescript-eslint/no-explicit-any
+              assistantMessage: {
+                children: assistantMessageChildren as any,
+              },
+            },
+          }}
         />
       </div>
     </div>

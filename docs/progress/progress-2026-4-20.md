@@ -1,13 +1,13 @@
-# Web 前端界面系统性重构 — 工作进度记录
+# 2026-04-20 工作进度记录
 
 **日期**：2026-04-20  
 **状态**：✅ 全部完成
 
 ---
 
-## 一、任务背景
+# 一、Web 前端界面系统性重构
 
-mini-OpenCode 的 Web 前端（Next.js + CopilotKit）存在以下核心问题：
+## 1. 任务背景
 
 - 界面布局混乱，CopilotSidebar 占据左侧，主工作区缺乏组织
 - Tab 按钮无交互功能，TodoPanel/WorkflowPanel 永远不显示
@@ -20,7 +20,7 @@ mini-OpenCode 的 Web 前端（Next.js + CopilotKit）存在以下核心问题�
 - `globals.css` 中 `font-family: Arial` 覆盖了 Next.js 字体系统
 - 全局视觉粗糙：纯灰调色板、无品牌色、无深度感
 
-## 二、重构方案
+## 2. 重构方案
 
 ### 设计方向：Industrial Terminal Aesthetic
 
@@ -56,7 +56,7 @@ mini-OpenCode 的 Web 前端（Next.js + CopilotKit）存在以下核心问题�
 - `useCopilotAction` 注册前端动作（open_file、switch_panel、update_todo、execute_command）
 - CopilotKit 主题变量映射到项目色彩系统
 
-## 三、任务执行记录
+## 3. 任务执行记录
 
 | 任务 | 内容 | 执行者 | 状态 |
 |------|------|--------|------|
@@ -70,7 +70,7 @@ mini-OpenCode 的 Web 前端（Next.js + CopilotKit）存在以下核心问题�
 
 > Tasks 2/3/4 并行执行，共享 Task 1 建立的 Context 基础设施。
 
-## 四、变更文件清单
+## 4. 变更文件清单
 
 ### 新建文件（20个）
 
@@ -120,7 +120,7 @@ mini-OpenCode 的 Web 前端（Next.js + CopilotKit）存在以下核心问题�
 - `src/hooks/useAgent.ts` — ChatContext 简化
 - `src/lib/ws.ts` — subscribe 多消费者订阅
 
-## 五、验证结果
+## 5. 验证结果
 
 | 检查项 | 结果 |
 |--------|------|
@@ -138,7 +138,7 @@ mini-OpenCode 的 Web 前端（Next.js + CopilotKit）存在以下核心问题�
 1. `ChatPanel.tsx` — 移除不存在的 `v2/index.css` 导入（layout.tsx 已正确导入 `v2/styles.css`）
 2. `TerminalContext.tsx` — 重构 `useRef.current` 渲染期访问为 `useMemo` 稳定单例
 
-## 六、技术决策记录
+## 6. 技术决策记录
 
 | 决策 | 理由 |
 |------|------|
@@ -150,7 +150,7 @@ mini-OpenCode 的 Web 前端（Next.js + CopilotKit）存在以下核心问题�
 | v1 API 作为降级（useCopilotAction/useCopilotReadable） | v2 的 useFrontendTool 需 Zod 依赖，v1 更稳定 |
 | 不引入新重量级依赖 | 复用 Tailwind CSS 4 + lucide-react，面板拖拽原生实现 |
 
-## 七、后续待办
+## 7. 后续待办
 
 - [ ] 启动后端服务进行端到端联调测试
 - [ ] AG-UI 事件流集成：通过 `useAgent` 订阅 `STATE_DELTA` 实现 WorkflowPanel 实时同步
@@ -159,3 +159,114 @@ mini-OpenCode 的 Web 前端（Next.js + CopilotKit）存在以下核心问题�
 - [ ] 命令面板：Ctrl+Shift+P 快速搜索和执行命令
 - [ ] 亮色/暗色主题切换
 - [ ] 响应式布局优化（小屏幕自动折叠侧栏和聊天面板）
+
+---
+
+# 二、LangGraph Subagents 架构工作流实现
+
+## 1. 任务背景
+
+根据 `docs/agent_design/langgraph.txt` 中描述的 LangGraph Subagents 设计模式，创建全新的 subagents 工作流文件，实现中心化 Supervisor 协调子代理的架构模式。要求不修改现有的 `workflow.py`，创建独立新文件。
+
+### Subagents 架构核心原则（来自 LangGraph 文档）
+
+1. **中心化控制**：所有路由经过主代理（Supervisor），Supervisor 决定调用哪个子代理、提供什么输入、如何组合结果
+2. **子代理作为工具**：子代理通过 `@tool` 包装，供 Supervisor 调用
+3. **无状态子代理**：每次调用传入全新 messages，所有对话记忆由 Supervisor 维护
+4. **无直接用户交互**：子代理结果返回给 Supervisor，由 Supervisor 综合响应
+
+### 与现有 DAG Workflow 的对比
+
+| 方面 | DAG Workflow (`workflow.py`) | Subagents Workflow |
+|------|-----|-----|
+| 路由方式 | 固定图边 (`planner→coder→tester→fixer`) | Supervisor LLM 动态决策 |
+| 上下文 | 节点间共享状态 | 每个子代理独立上下文 |
+| 灵活性 | 预定义管道 | 自由组合调用 |
+| 扩展方式 | 添加节点/边 | 添加子代理工具 |
+| 迭代控制 | 条件边 + 显式计数 | Supervisor 推理决定 |
+
+## 2. 实现方案
+
+### 工作流程
+
+```
+User → Supervisor Agent → [plan_task | call_coder_agent | call_tester_agent | call_debugger_agent]
+                                  ↑                         |
+                                  |_________________________|
+                              (supervisor decides next step)
+```
+
+### 两种工具模式
+
+1. **Tool per Agent**（默认）：每个子代理是独立工具，适合小型静态代理列表
+   - `plan_task` — 任务分解（使用 ManagerAgent）
+   - `call_coder_agent` — 代码生成（`create_agent` + 代码工具）
+   - `call_tester_agent` — 测试验证（`create_agent` + 测试工具）
+   - `call_debugger_agent` — 调试修复（`create_agent` + 调试工具）
+
+2. **Single Dispatch Tool**：单一 `task` 工具 + `list_agents` 发现工具
+   - 通过 `SubagentName` 枚举约束（类型安全）
+   - 支持渐进式发现（Tool-based discovery）
+
+### 核心组件
+
+- **SubagentsState**：继承 `MultiAgentState`，添加 `subagent_history` 和 `iteration_count` 字段
+- **SubagentName**：枚举类型，约束可调用的子代理名称
+- **Supervisor Agent**：使用 `create_agent` 创建的 ReAct 风格代理，拥有所有子代理工具
+- **SubagentsWorkflowRunner**：高级运行接口，封装工作流执行和结果提取
+
+## 3. 任务执行记录
+
+| 任务 | 内容 | 状态 |
+|------|------|------|
+| Task 1 | 创建 `subagents_workflow.py`，实现 Subagents 架构 | ✅ 完成 |
+| Task 2 | 验证新文件语法正确性和导入兼容性 | ✅ 完成 |
+| Task 3 | 更新 `__init__.py` 导出新模块 | ✅ 完成 |
+| Task 4 | 更新 `langgraph.json` 添加 subagents workflow 入口 | ✅ 完成 |
+| Task 5 | 最终验证：包级别导入测试 | ✅ 完成 |
+
+## 4. 变更文件清单
+
+### 新建文件（1个）
+
+- `src/mini_opencode/agents/subagents_workflow.py` — Subagents 工作流完整实现（945行）
+  - Supervisor 系统提示词与协调策略
+  - Planner/Coder/Tester/Debugger 子代理系统提示词
+  - Tool per Agent 模式：`create_subagent_tools()`
+  - Single Dispatch 模式：`create_dispatch_tools()`
+  - Supervisor 构建：`build_subagents_workflow()`
+  - 运行器：`SubagentsWorkflowRunner`
+  - LangGraph CLI 调试入口：`create_subagents_for_debug()`
+
+### 更新文件（2个）
+
+- `src/mini_opencode/agents/__init__.py` — 新增 subagents 模块导出（SubagentName, SubagentsState, SubagentsWorkflowRunner, build_subagents_workflow, create_dispatch_tools, create_subagent_tools, create_subagents_for_debug）
+- `langgraph.json` — 新增 `subagents_agent` 入口（后用户移除了 workflow_agent 和 subagents_agent，仅保留 coding_agent）
+
+## 5. 验证结果
+
+| 检查项 | 结果 |
+|--------|------|
+| Python 语法检查 (`ast.parse`) | ✅ 通过 |
+| 模块级导入验证 (`uv run python -c`) | ✅ 所有符号可导入 |
+| 包级导入验证 | ✅ `from mini_opencode.agents import SubagentsWorkflowRunner` 等 |
+| 原有 DAG workflow 兼容性 | ✅ `CodingWorkflowRunner` 等导入未破坏 |
+
+## 6. 技术决策记录
+
+| 决策 | 理由 |
+|------|------|
+| 不修改 `workflow.py` | 保持现有 DAG 工作流稳定，Subagents 作为并行架构共存 |
+| 继承 `MultiAgentState` | 复用现有多代理基础设施（subtasks、worker_results、coordination 等） |
+| 提供两种工具模式 | Tool per Agent 适合小型团队精细控制，Single Dispatch 适合大型/动态注册表 |
+| SubagentName 枚举约束 | LangGraph 文档推荐的类型安全方式，防止 LLM 调用不存在的代理 |
+| 子代理使用 `create_agent` | 每个子代理是完整 LangGraph 代理，拥有独立上下文窗口 |
+| Supervisor ReAct 风格 | Supervisor 使用 ReAct 推理循环，动态决定调用哪个子代理 |
+
+## 7. 后续待办
+
+- [ ] 通过 LangGraph Studio 端到端调试 Subagents 工作流
+- [ ] 添加更多子代理类型（如 Researcher、Architect）
+- [ ] 实现子代理并行调用（LangGraph 支持同一 turn 内调用多个子代理）
+- [ ] 为 Subagents 工作流编写单元测试
+- [ ] 在 CLI 和 Web 前端中集成 Subagents 工作流选择

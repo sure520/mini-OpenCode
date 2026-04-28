@@ -250,7 +250,8 @@ async def grep_files(request: FileGrepRequest):
 
     try:
         result = subprocess.run(
-            cmd, capture_output=True, text=True, check=False
+            cmd, capture_output=True, text=True,
+            encoding="utf-8", errors="replace", check=False
         )
         if result.returncode == 2:
             raise HTTPException(status_code=500, detail=f"ripgrep error: {result.stderr.strip()}")

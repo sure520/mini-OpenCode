@@ -48,6 +48,8 @@ def is_dark_mode() -> bool:
             ["defaults", "read", "-g", "AppleInterfaceStyle"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         return "Dark" in result.stdout

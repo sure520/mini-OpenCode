@@ -109,7 +109,7 @@ class BashTerminal:
 
     def close(self):
         """Close shell session"""
-        if self.shell.isalive():
+        if hasattr(self, 'shell') and self.shell.isalive():
             self.shell.sendline("exit")
             self.shell.close()
 

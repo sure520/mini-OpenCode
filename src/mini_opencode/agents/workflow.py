@@ -14,9 +14,11 @@ Workflow DAG:
                                     (max 3 iterations)
 """
 
+from dataclasses import replace
 from typing import Any, Literal
 
 import structlog
+from langchain_core.messages import HumanMessage
 from langgraph.graph import END, StateGraph
 
 from mini_opencode.agents.state import MultiAgentState
@@ -37,6 +39,8 @@ from mini_opencode.agents.workers import (
     TesterWorker,
 )
 from mini_opencode.models import init_chat_model
+from mini_opencode.project import project
+from mini_opencode.tools import bash_tool, edit_tool, ls_tool, read_tool, write_tool
 
 logger = structlog.get_logger()
 
@@ -44,6 +48,11 @@ logger = structlog.get_logger()
 # --- Workflow Constants ---
 MAX_FIX_ITERATIONS = 3
 WORKFLOW_TIMEOUT_SECONDS = 300
+
+
+def _get_default_tools() -> list:
+    """Get default tools for worker agents."""
+    return [read_tool, write_tool, edit_tool, bash_tool, ls_tool]
 
 
 # --- Node Functions ---
@@ -75,7 +84,10 @@ async def planner_node(state: dict[str, Any]) -> dict[str, Any]:
 
     user_request = ""
     for msg in reversed(messages):
-        if hasattr(msg, "type") and msg.type == "human":
+        if isinstance(msg, HumanMessage):
+            user_request = msg.content
+            break
+        elif hasattr(msg, "type") and msg.type == "human":
             user_request = msg.content
             break
         elif isinstance(msg, dict) and msg.get("type") == "human":
@@ -93,13 +105,14 @@ async def planner_node(state: dict[str, Any]) -> dict[str, Any]:
     context = {
         "memory_context": state.get("memory_context", ""),
         "shared_context": state.get("shared_context", {}),
+        "project_root": str(project.root_dir),
     }
 
     plan = await manager.decompose_task(user_request, context)
 
-    # Update state
+    # Update state (create new coordination to avoid mutation)
     coordination = state.get("coordination", CoordinationState())
-    coordination.phase = CoordinationPhase.EXECUTING
+    coordination = replace(coordination, phase=CoordinationPhase.EXECUTING)
 
     log.info(
         "planning_complete",
@@ -136,8 +149,8 @@ async def coder_node(state: dict[str, Any]) -> dict[str, Any]:
     log = logger.bind(node="coder")
     log.info("coder_started")
 
-    subtasks: list[SubTask] = state.get("subtasks", [])
-    worker_results: dict[str, WorkerResult] = state.get("worker_results", {})
+    subtasks: list[SubTask] = list(state.get("subtasks", []))
+    worker_results: dict[str, WorkerResult] = dict(state.get("worker_results", {}))
 
     # Find pending coder tasks
     coder_tasks = [
@@ -147,12 +160,11 @@ async def coder_node(state: dict[str, Any]) -> dict[str, Any]:
 
     if not coder_tasks:
         log.info("no_coder_tasks")
-        return state
+        return {**state, "subtasks": subtasks, "worker_results": worker_results}
 
     # Initialize coder worker
     model = init_chat_model()
-    coder = CoderWorker(model=model, tools=[])
-    worker_id = "coder_worker_1"
+    coder = CoderWorker(model=model, tools=_get_default_tools())
 
     # Execute each coder task
     for task in coder_tasks:
@@ -164,6 +176,7 @@ async def coder_node(state: dict[str, Any]) -> dict[str, Any]:
             "previous_results": {
                 tid: r.to_dict() for tid, r in worker_results.items()
             },
+            "project_root": str(project.root_dir),
         }
 
         try:
@@ -179,7 +192,7 @@ async def coder_node(state: dict[str, Any]) -> dict[str, Any]:
             log.error("coder_task_failed", task_id=task.task_id, error=str(e))
             task.mark_failed(str(e))
             worker_results[task.task_id] = WorkerResult(
-                worker_id=worker_id,
+                worker_id=coder.worker_id,
                 task_id=task.task_id,
                 success=False,
                 error=str(e),
@@ -211,8 +224,9 @@ async def tester_node(state: dict[str, Any]) -> dict[str, Any]:
     log = logger.bind(node="tester")
     log.info("tester_started")
 
-    subtasks: list[SubTask] = state.get("subtasks", [])
-    worker_results: dict[str, WorkerResult] = state.get("worker_results", {})
+    subtasks: list[SubTask] = list(state.get("subtasks", []))
+    worker_results: dict[str, WorkerResult] = dict(state.get("worker_results", {}))
+    shared_context = dict(state.get("shared_context", {}))
 
     # Find pending tester tasks
     tester_tasks = [
@@ -226,7 +240,7 @@ async def tester_node(state: dict[str, Any]) -> dict[str, Any]:
         # Check if there are any coder results that need validation
         coder_results = [
             r for tid, r in worker_results.items()
-            if any(t.task_id == tid and t.task_type == TaskType.CODER 
+            if any(t.task_id == tid and t.task_type == TaskType.CODER
                    for t in subtasks)
         ]
 
@@ -234,20 +248,24 @@ async def tester_node(state: dict[str, Any]) -> dict[str, Any]:
             # Create synthetic test validation
             log.info("running_automatic_validation", coder_results=len(coder_results))
             # For now, assume code passes if coder was successful
-            state["shared_context"]["tests_passed"] = all(r.success for r in coder_results)
-            state["shared_context"]["test_errors"] = [
+            shared_context["tests_passed"] = all(r.success for r in coder_results)
+            shared_context["test_errors"] = [
                 r.error for r in coder_results if r.error
             ]
         else:
-            state["shared_context"]["tests_passed"] = True
-            state["shared_context"]["test_errors"] = []
+            shared_context["tests_passed"] = True
+            shared_context["test_errors"] = []
 
-        return state
+        return {
+            **state,
+            "subtasks": subtasks,
+            "worker_results": worker_results,
+            "shared_context": shared_context,
+        }
 
     # Initialize tester worker
     model = init_chat_model()
-    tester = TesterWorker(model=model, tools=[])
-    worker_id = "tester_worker_1"
+    tester = TesterWorker(model=model, tools=_get_default_tools())
 
     test_errors = []
 
@@ -256,10 +274,11 @@ async def tester_node(state: dict[str, Any]) -> dict[str, Any]:
         log.info("executing_tester_task", task_id=task.task_id)
 
         context = {
-            "shared_context": state.get("shared_context", {}),
+            "shared_context": shared_context,
             "previous_results": {
                 tid: r.to_dict() for tid, r in worker_results.items()
             },
+            "project_root": str(project.root_dir),
         }
 
         try:
@@ -277,7 +296,7 @@ async def tester_node(state: dict[str, Any]) -> dict[str, Any]:
             task.mark_failed(str(e))
             test_errors.append(str(e))
             worker_results[task.task_id] = WorkerResult(
-                worker_id=worker_id,
+                worker_id=tester.worker_id,
                 task_id=task.task_id,
                 success=False,
                 error=str(e),
@@ -285,8 +304,8 @@ async def tester_node(state: dict[str, Any]) -> dict[str, Any]:
 
     # Update test status in shared context
     all_tests_passed = len(test_errors) == 0
-    state["shared_context"]["tests_passed"] = all_tests_passed
-    state["shared_context"]["test_errors"] = test_errors
+    shared_context["tests_passed"] = all_tests_passed
+    shared_context["test_errors"] = test_errors
 
     log.info(
         "tester_complete",
@@ -298,6 +317,7 @@ async def tester_node(state: dict[str, Any]) -> dict[str, Any]:
         **state,
         "subtasks": subtasks,
         "worker_results": worker_results,
+        "shared_context": shared_context,
     }
 
 
@@ -319,8 +339,10 @@ async def fixer_node(state: dict[str, Any]) -> dict[str, Any]:
     log.info("fixer_started")
 
     coordination: CoordinationState = state.get("coordination", CoordinationState())
-    subtasks: list[SubTask] = state.get("subtasks", [])
-    worker_results: dict[str, WorkerResult] = state.get("worker_results", {})
+    coordination = replace(coordination)
+    subtasks: list[SubTask] = list(state.get("subtasks", []))
+    worker_results: dict[str, WorkerResult] = dict(state.get("worker_results", {}))
+    shared_context = dict(state.get("shared_context", {}))
 
     # Increment iteration count
     coordination.increment_iteration()
@@ -331,11 +353,17 @@ async def fixer_node(state: dict[str, Any]) -> dict[str, Any]:
     )
 
     # Get test errors
-    test_errors = state.get("shared_context", {}).get("test_errors", [])
+    test_errors = shared_context.get("test_errors", [])
 
     if not test_errors:
         log.info("no_errors_to_fix")
-        return {**state, "coordination": coordination}
+        return {
+            **state,
+            "subtasks": subtasks,
+            "worker_results": worker_results,
+            "coordination": coordination,
+            "shared_context": shared_context,
+        }
 
     # Find failed tasks that need fixing
     failed_tasks = [
@@ -345,8 +373,7 @@ async def fixer_node(state: dict[str, Any]) -> dict[str, Any]:
 
     # Initialize debugger worker
     model = init_chat_model()
-    debugger = DebuggerWorker(model=model, tools=[])
-    worker_id = "debugger_worker_1"
+    debugger = DebuggerWorker(model=model, tools=_get_default_tools())
 
     # Create fix task for each failure
     for i, error in enumerate(test_errors[:3]):  # Limit to 3 errors per iteration
@@ -361,11 +388,12 @@ async def fixer_node(state: dict[str, Any]) -> dict[str, Any]:
         log.info("executing_fix_task", task_id=fix_task_id, error=error[:100])
 
         context = {
-            "shared_context": state.get("shared_context", {}),
+            "shared_context": shared_context,
             "error_to_fix": error,
             "previous_results": {
                 tid: r.to_dict() for tid, r in worker_results.items()
             },
+            "project_root": str(project.root_dir),
         }
 
         try:
@@ -376,27 +404,25 @@ async def fixer_node(state: dict[str, Any]) -> dict[str, Any]:
                 fix_task.mark_completed(result.output)
                 # Reset related tasks to pending for re-execution
                 for task in failed_tasks:
-                    task.status = TaskStatus.PENDING
-                    task.error = None
+                    task.mark_pending()
             else:
                 fix_task.mark_failed(result.error or "Fix failed")
-
-            subtasks.append(fix_task)
 
         except Exception as e:
             log.error("fix_task_failed", task_id=fix_task_id, error=str(e))
             fix_task.mark_failed(str(e))
             worker_results[fix_task_id] = WorkerResult(
-                worker_id=worker_id,
+                worker_id=debugger.worker_id,
                 task_id=fix_task_id,
                 success=False,
                 error=str(e),
             )
-            subtasks.append(fix_task)
+
+        subtasks.append(fix_task)
 
     # Clear test errors for next iteration
-    state["shared_context"]["test_errors"] = []
-    state["shared_context"]["tests_passed"] = False
+    shared_context["test_errors"] = []
+    shared_context["tests_passed"] = False
 
     log.info("fixer_complete", iteration=coordination.iteration_count)
 
@@ -405,6 +431,7 @@ async def fixer_node(state: dict[str, Any]) -> dict[str, Any]:
         "subtasks": subtasks,
         "worker_results": worker_results,
         "coordination": coordination,
+        "shared_context": shared_context,
     }
 
 
@@ -425,13 +452,12 @@ async def aggregator_node(state: dict[str, Any]) -> dict[str, Any]:
     log = logger.bind(node="aggregator")
     log.info("aggregator_started")
 
-    subtasks: list[SubTask] = state.get("subtasks", [])
-    worker_results: dict[str, WorkerResult] = state.get("worker_results", {})
+    subtasks: list[SubTask] = list(state.get("subtasks", []))
+    worker_results: dict[str, WorkerResult] = dict(state.get("worker_results", {}))
     parent_task = state.get("parent_task")
     coordination: CoordinationState = state.get("coordination", CoordinationState())
-
-    # Mark coordination as completed
-    coordination.phase = CoordinationPhase.COMPLETED
+    coordination = replace(coordination, phase=CoordinationPhase.COMPLETED)
+    shared_context = dict(state.get("shared_context", {}))
 
     # Initialize manager for aggregation
     model = init_chat_model()
@@ -461,14 +487,15 @@ async def aggregator_node(state: dict[str, Any]) -> dict[str, Any]:
             final_response += f"\n错误: {', '.join(errors[:3])}"
 
     # Store aggregated response
-    state["shared_context"]["final_response"] = final_response
-    state["shared_context"]["workflow_completed"] = True
+    shared_context["final_response"] = final_response
+    shared_context["workflow_completed"] = True
 
     log.info("aggregator_complete")
 
     return {
         **state,
         "coordination": coordination,
+        "shared_context": shared_context,
     }
 
 
@@ -595,7 +622,7 @@ def build_coding_workflow() -> StateGraph:
     return workflow
 
 
-def compile_coding_workflow():
+def compile_coding_workflow() -> Any:
     """Compile the coding workflow for execution.
 
     Returns:
@@ -734,3 +761,19 @@ class CodingWorkflowRunner:
                 "tests_passed", False
             ),
         }
+
+
+def create_workflow_for_debug(config: dict[str, Any]) -> Any:
+    """Create a compiled workflow for LangGraph CLI debugging.
+
+    This function is used by LangGraph CLI to load the workflow for
+    visualization and interactive debugging.
+
+    Args:
+        config: Configuration dictionary from LangGraph CLI.
+
+    Returns:
+        Compiled LangGraph workflow ready for invocation.
+    """
+    # Compile and return the workflow
+    return compile_coding_workflow()

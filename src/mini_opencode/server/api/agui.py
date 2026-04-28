@@ -28,6 +28,7 @@ from ag_ui.core import (
     ToolCallStartEvent,
     ToolCallArgsEvent,
     ToolCallEndEvent,
+    ToolCallResultEvent,
     StateSnapshotEvent,
     StateDeltaEvent,
 )
@@ -148,6 +149,16 @@ async def coding_agent_endpoint(input_data: RunAgentInput, request: Request):
         agent = get_agent()
         message_id = str(uuid.uuid4())
 
+        # Track the LangChain AI message ID to use as parent_message_id
+        # for tool calls, so tool calls are attached to the same assistant
+        # message that contains the text content (AG-UI protocol requirement).
+        current_ai_msg_id: str | None = None
+
+        # Track whether the run has errored — once a RunErrorEvent is
+        # sent, no further events (STATE_SNAPSHOT, RUN_FINISHED, etc.)
+        # may be emitted per the AG-UI protocol.
+        run_errored = False
+
         # 1. RUN_STARTED event
         yield encoder.encode(
             RunStartedEvent(
@@ -195,12 +206,41 @@ async def coding_agent_endpoint(input_data: RunAgentInput, request: Request):
             async for event_type, chunk in agent.astream(
                 {"messages": [user_message]},
                 stream_mode=["messages", "updates"],
-                config={"recursion_limit": 100, "thread_id": thread_id},
+                config={"recursion_limit": 150, "thread_id": thread_id},
             ):
+                # Debug: Log event types
+                if event_type == "messages":
+                    message_chunk, _ = chunk
+                    log.debug(
+                        "message_event",
+                        message_type=type(message_chunk).__name__,
+                        has_content=bool(message_chunk.content),
+                        content_preview=str(message_chunk.content)[:100] if message_chunk.content else "",
+                    )
+
                 if event_type == "messages":
                     message_chunk, _ = chunk
                     if isinstance(message_chunk, AIMessageChunk):
+                        # Track the LangChain AI message ID for parent_message_id
+                        if hasattr(message_chunk, "id") and message_chunk.id:
+                            # New AI message started — generate fresh message_id
+                            # if this is a different AI message than before.
+                            if current_ai_msg_id is not None and current_ai_msg_id != message_chunk.id:
+                                # A new AI message after tool results — need new message_id
+                                if text_started:
+                                    yield encoder.encode(
+                                        TextMessageEndEvent(
+                                            type=EventType.TEXT_MESSAGE_END,
+                                            message_id=message_id,
+                                        )
+                                    )
+                                    text_started = False
+                                    current_ai_content = ""
+                                message_id = str(uuid.uuid4())
+                            current_ai_msg_id = message_chunk.id
+
                         delta = message_chunk.content
+                        # Check if this is a new text block after tool calls
                         if delta and isinstance(delta, str) and delta.strip():
                             # Emit TEXT_MESSAGE_START on first content
                             if not text_started:
@@ -228,7 +268,43 @@ async def coding_agent_endpoint(input_data: RunAgentInput, request: Request):
                         messages_list = chunk[role].get("messages", [])
                         for message in messages_list:
                             if isinstance(message, AIMessage) and message.tool_calls:
-                                # Send tool call events
+                                # Track the AI message ID from the complete AIMessage
+                                if hasattr(message, "id") and message.id:
+                                    current_ai_msg_id = message.id
+
+                                # End current text message before tool calls (if any)
+                                if text_started:
+                                    yield encoder.encode(
+                                        TextMessageEndEvent(
+                                            type=EventType.TEXT_MESSAGE_END,
+                                            message_id=message_id,
+                                        )
+                                    )
+                                    text_started = False
+                                    current_ai_content = ""
+
+                                # Emit state update: agent is executing tools
+                                yield encoder.encode(
+                                    StateSnapshotEvent(
+                                        type=EventType.STATE_SNAPSHOT,
+                                        thread_id=thread_id,
+                                        run_id=run_id,
+                                        message_id=message_id,
+                                        snapshot={
+                                            "status": "executing",
+                                            "currentStep": "tool_call",
+                                            "toolCount": len(message.tool_calls),
+                                            "toolNames": [tc.get("name", "") for tc in message.tool_calls],
+                                        },
+                                    )
+                                )
+
+                                # Send tool call events with parent_message_id
+                                # to attach them to the SAME assistant message that
+                                # contains the text content (AG-UI protocol requirement).
+                                # See: resolveOrCreateAssistantMessage in
+                                #   ag-ui/sdk/typescript/packages/client/src/apply/default.ts
+                                parent_msg_id = message_id
                                 for tc in message.tool_calls:
                                     tool_id = tc.get("id", str(uuid.uuid4()))
                                     tool_name = tc.get("name", "")
@@ -237,15 +313,14 @@ async def coding_agent_endpoint(input_data: RunAgentInput, request: Request):
                                     yield encoder.encode(
                                         ToolCallStartEvent(
                                             type=EventType.TOOL_CALL_START,
-                                            message_id=message_id,
                                             tool_call_id=tool_id,
                                             tool_call_name=tool_name,
+                                            parent_message_id=parent_msg_id,
                                         )
                                     )
                                     yield encoder.encode(
                                         ToolCallArgsEvent(
                                             type=EventType.TOOL_CALL_ARGS,
-                                            message_id=message_id,
                                             tool_call_id=tool_id,
                                             delta=json.dumps(tool_args),
                                         )
@@ -253,12 +328,26 @@ async def coding_agent_endpoint(input_data: RunAgentInput, request: Request):
                                     yield encoder.encode(
                                         ToolCallEndEvent(
                                             type=EventType.TOOL_CALL_END,
-                                            message_id=message_id,
                                             tool_call_id=tool_id,
                                         )
                                     )
 
                             elif isinstance(message, ToolMessage):
+                                # Send ToolCallResultEvent with a NEW unique message_id
+                                # so the ToolMessage doesn't conflict with the assistant
+                                # text message (AG-UI protocol requirement).
+                                # See: LangGraph TS integration uses randomUUID() for each result.
+                                result_msg_id = str(uuid.uuid4())
+                                yield encoder.encode(
+                                    ToolCallResultEvent(
+                                        type=EventType.TOOL_CALL_RESULT,
+                                        message_id=result_msg_id,
+                                        tool_call_id=message.tool_call_id,
+                                        content=str(message.content)[:2000],
+                                        role="tool",
+                                    )
+                                )
+                                # Also emit StateDeltaEvent for workflow state
                                 yield encoder.encode(
                                     StateDeltaEvent(
                                         type=EventType.STATE_DELTA,
@@ -269,6 +358,7 @@ async def coding_agent_endpoint(input_data: RunAgentInput, request: Request):
                                                 "path": "/lastToolResult",
                                                 "value": {
                                                     "toolCallId": message.tool_call_id,
+                                                    "toolName": message.name or "",
                                                     "content": str(message.content)[:500],
                                                 },
                                             },
@@ -287,6 +377,7 @@ async def coding_agent_endpoint(input_data: RunAgentInput, request: Request):
 
         except Exception as e:
             log.error("agent_stream_error", error=str(e))
+            run_errored = True
             yield encoder.encode(
                 RunErrorEvent(
                     type=EventType.RUN_ERROR,
@@ -294,6 +385,11 @@ async def coding_agent_endpoint(input_data: RunAgentInput, request: Request):
                     code="agent_error",
                 )
             )
+
+        # After a RunErrorEvent, the AG-UI protocol forbids sending
+        # any further events (STATE_SNAPSHOT, RUN_FINISHED, etc.).
+        if run_errored:
+            return
 
         # 4. STATE_SNAPSHOT - final state
         yield encoder.encode(
@@ -384,6 +480,7 @@ async def workflow_agent_endpoint(input_data: RunAgentInput, request: Request):
 
     async def event_generator():
         message_id = str(uuid.uuid4())
+        run_errored = False
 
         yield encoder.encode(
             RunStartedEvent(
@@ -459,6 +556,7 @@ async def workflow_agent_endpoint(input_data: RunAgentInput, request: Request):
 
         except Exception as e:
             log.error("workflow_error", error=str(e))
+            run_errored = True
             yield encoder.encode(
                 RunErrorEvent(
                     type=EventType.RUN_ERROR,
@@ -466,6 +564,11 @@ async def workflow_agent_endpoint(input_data: RunAgentInput, request: Request):
                     code="workflow_error",
                 )
             )
+
+        # After a RunErrorEvent, the AG-UI protocol forbids
+        # sending any further events.
+        if run_errored:
+            return
 
         yield encoder.encode(
             StateSnapshotEvent(

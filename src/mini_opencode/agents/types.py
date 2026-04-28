@@ -104,6 +104,13 @@ class SubTask:
         self.error = error
         self.completed_at = datetime.now()
 
+    def mark_pending(self) -> None:
+        """Reset task to pending status for re-execution."""
+        self.status = TaskStatus.PENDING
+        self.error = None
+        self.assigned_worker = None
+        self.completed_at = None
+
     def to_dict(self) -> dict[str, Any]:
         """Convert to dictionary for serialization."""
         return {

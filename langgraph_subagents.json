@@ -1,0 +1,10 @@
+{
+  "dependencies": ["."],
+  "env": {
+    "PROJECT_ROOT": "D:\\python\\code\\minicode_test"
+  },
+  "graphs": {
+    "subagents_agent": "mini_opencode.agents.subagents_workflow:create_subagents_for_debug"
+  },
+  "python_version": "3.12"
+}
