@@ -233,16 +233,6 @@ class AgentController:
         self.process_outgoing_message(user_message)
         self.is_generating = True
 
-        # Add to tiered short-term memory
-        if self._tiered_memory:
-            text_content = self._multimodal_processor.extract_text_from_content(
-                user_message.content
-            )
-            self._tiered_memory.add_message(
-                text_content,
-                metadata={'role': 'human', 'session_id': self._session_id},
-            )
-
         await asyncio.sleep(0)
 
         try:
@@ -264,7 +254,6 @@ class AgentController:
             self.is_generating = False
             if not self._cancelled:
                 await self.save_current_history()
-                await self._save_conversation_to_memory()
             if hasattr(self.app, 'focus_input'):
                 self.app.focus_input()
 
@@ -559,7 +548,7 @@ class AgentController:
             editor_tabs = self.app.query_one("#editor-tabs", EditorTabs)
             editor_tabs.open_file(path)
 
-    # ==================== History & Memory ====================
+    # ==================== History ====================
 
     async def save_current_history(self) -> None:
         """Save the current session history."""
@@ -577,55 +566,6 @@ class AgentController:
                     )
         except Exception:
             pass
-
-    async def _save_conversation_to_memory(self) -> None:
-        """Save the current conversation to memory."""
-        if not self._current_user_message or not self._current_ai_message:
-            return
-
-        # Tiered memory path
-        if self._tiered_memory:
-            try:
-                ai_content = (
-                    self._current_ai_message.content
-                    if isinstance(self._current_ai_message.content, str)
-                    else str(self._current_ai_message.content)
-                )
-                user_text = self._multimodal_processor.extract_text_from_content(
-                    self._current_user_message.content
-                )
-                self._tiered_memory.add_message(
-                    ai_content,
-                    metadata={'role': 'assistant', 'session_id': self._session_id},
-                )
-                # Also persist to long-term memory
-                combined = (
-                    f"User: {user_text}\n"
-                    f"Assistant: {ai_content}"
-                )
-                await self._tiered_memory.add_to_long_term(
-                    content=combined,
-                    metadata={
-                        'session_id': self._session_id,
-                        'project_root': str(project.root_dir),
-                    },
-                )
-            except Exception:
-                pass
-            return
-
-        # Flat MemoryService fallback
-        if self._memory_service and self._memory_service.is_enabled:
-            try:
-                await self._memory_service.add_messages(
-                    [self._current_user_message, self._current_ai_message],
-                    metadata={
-                        'session_id': self._session_id,
-                        'project_root': project.root_dir,
-                    },
-                )
-            except Exception:
-                pass
 
     async def _get_memory_context_async(self, query: str) -> str:
         """Get memory context string for prompt injection.

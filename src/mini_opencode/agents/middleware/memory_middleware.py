@@ -1,14 +1,26 @@
-"""Memory middleware for dynamic memory context injection.
+"""Memory middleware for memory context injection and message validation.
 
-This middleware intercepts model calls to dynamically retrieve and inject
-relevant memory context into the system prompt based on the latest user query.
+This middleware serves three purposes using LangChain's native lifecycle hooks:
+1. **abefore_agent**: Retrieves working/long-term memory context before the
+   agent loop starts and stores it in ``CodingAgentState.memory_context`` via
+   state update. **Short-term memory is no longer stored here** — it is carried
+   by LangGraph's ``MessagesState`` (``state["messages"]``) and compressed by
+   ``SummarizationMiddleware`` when token limits are reached.
+2. **awrap_model_call**: On the first model call of an agent run, reads
+   ``memory_context`` from the agent state and injects it into the system
+   prompt. Also validates and fixes message sequences.
+3. **aafter_agent**: Saves the final conversation exchange to long-term
+   memory for future cross-session retrieval.
+
+All memory operations are self-contained within this middleware. Callers
+simply invoke ``agent.astream({"messages": [...]})`` without any memory-
+related code.
 """
 
 from __future__ import annotations
 
 import asyncio
 import re
-from collections import OrderedDict
 from typing import TYPE_CHECKING, Any
 
 import structlog
@@ -24,26 +36,25 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger()
 
-# Maximum number of cached memory contexts
-_MAX_CACHE_SIZE = 10
-_MIN_QUERY_LENGTH = 4
 _MAX_MEMORY_CONTEXT_LENGTH = 2500
-_CACHE_SIMILARITY_THRESHOLD = 0.85
 _RELEVANCE_THRESHOLD = 0.25
 
 
 class MemoryMiddleware(AgentMiddleware):
-    """Middleware that dynamically retrieves and injects memory context.
+    """Middleware for message validation, memory retrieval, and storage.
 
-    On each model call, this middleware:
-    1. Extracts the latest HumanMessage from the conversation
-    2. Intelligently decides whether memory injection is needed
-    3. Retrieves relevant memories (short-term, working, long-term) with graceful fallback
-    4. Formats and injects structured memory context into the system prompt
-    5. Uses semantic-aware caching to reduce retrieval overhead
+    Uses LangChain's native lifecycle hooks for a self-contained memory layer:
 
-    The context is wrapped in <memory_context> tags so the model can clearly
-    distinguish injected background information from system instructions.
+    - **abefore_agent**: Retrieves working/long-term memory context and stores
+      it in state. Short-term memory is handled by LangGraph's MessagesState.
+    - **awrap_model_call**: Validates messages and injects memory context
+      from state into the system prompt (first call only).
+    - **aafter_agent**: Saves the conversation to long-term memory for
+      future cross-session retrieval.
+
+    Callers do NOT need to perform any memory operations — simply call
+    ``agent.astream({"messages": [...]})`` and the middleware handles
+    everything automatically.
     """
 
     def __init__(
@@ -51,7 +62,6 @@ class MemoryMiddleware(AgentMiddleware):
         tiered_memory: TieredMemoryManager | None = None,
         memory_service: MemoryService | None = None,
         max_context_length: int = _MAX_MEMORY_CONTEXT_LENGTH,
-        min_query_length: int = _MIN_QUERY_LENGTH,
         relevance_threshold: float = _RELEVANCE_THRESHOLD,
     ) -> None:
         """Initialize the memory middleware.
@@ -60,21 +70,19 @@ class MemoryMiddleware(AgentMiddleware):
             tiered_memory: Tiered memory manager (preferred).
             memory_service: Flat memory service (fallback).
             max_context_length: Maximum length of injected memory context.
-            min_query_length: Minimum query length to trigger memory retrieval.
             relevance_threshold: Minimum relevance score for long-term memories.
         """
         self.tiered_memory = tiered_memory
         self.memory_service = memory_service
         self.max_context_length = max_context_length
-        self.min_query_length = min_query_length
         self.relevance_threshold = relevance_threshold
-        # LRU cache: maps normalized user message content -> formatted memory context
-        self._cache: OrderedDict[str, str] = OrderedDict()
 
     @property
     def name(self) -> str:
         """The name of this middleware instance."""
         return "MemoryMiddleware"
+
+    # ==================== Message Validation ====================
 
     def _validate_and_fix_messages(
         self,
@@ -158,12 +166,25 @@ class MemoryMiddleware(AgentMiddleware):
 
         return fixed
 
+    # ==================== Model Call Interception ====================
+
     async def awrap_model_call(
         self,
         request: ModelRequest,
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
     ) -> ModelResponse:
-        """Intercept model calls to inject dynamic memory context.
+        """Intercept model calls: validate messages and inject pre-retrieved memory.
+
+        On every model call:
+        1. Fix invalid message sequences (tool_calls without ToolMessages).
+
+        On the first model call of a run only:
+        2. Read ``memory_context`` from agent state (set by :meth:`abefore_agent`).
+        3. If the system prompt does not already contain a filled
+           ``<memory_context>`` block, inject it.
+
+        Subsequent calls skip step 2-3 because the system prompt already
+        contains the injected block.
 
         Args:
             request: The model request containing messages and state.
@@ -172,68 +193,68 @@ class MemoryMiddleware(AgentMiddleware):
         Returns:
             The model response.
         """
-        # Fix invalid message sequences before calling the model
+        # ---- Step 1: Fix invalid message sequences ----
         fixed_messages = self._validate_and_fix_messages(request.messages)
         if fixed_messages is not request.messages:
             request = request.override(messages=fixed_messages)
 
-        # Extract the latest user message for memory retrieval
-        user_messages = [m for m in request.messages if isinstance(m, HumanMessage)]
-        if not user_messages:
-            return await handler(request)
-
-        latest_query = user_messages[-1].content
-        if not latest_query or not isinstance(latest_query, str):
-            return await handler(request)
-
-        # Decide whether to inject memory based on query characteristics
-        if not self._should_inject(latest_query):
-            return await handler(request)
-
-        # Retrieve memory context (with caching for tool-call loops)
-        memory_context = await self._get_cached_memory(latest_query)
-
-        # Inject memory context into system prompt with natural transition
-        if memory_context:
-            base_content = (
-                request.system_message.content
-                if request.system_message
-                else ""
-            )
-            new_prompt = self._merge_context(base_content, memory_context)
-            request = request.override(
-                system_message=SystemMessage(content=new_prompt)
-            )
+        # ---- Step 2: Inject pre-retrieved memory context (first call only) ----
+        memory_context = self._get_state_memory_context(request)
+        if memory_context and request.system_message:
+            content = request.system_message.content or ""
+            if not self._has_memory_context(content):
+                new_prompt = self._merge_context(content, memory_context)
+                request = request.override(
+                    system_message=SystemMessage(content=new_prompt)
+                )
+                logger.debug("memory_middleware.injected_context")
 
         return await handler(request)
 
-    # ==================== Injection Decision ====================
-
-    def _should_inject(self, query: str) -> bool:
-        """Determine whether memory injection is appropriate.
-
-        Skips injection for very short queries (e.g., "ok", "thanks") that are
-        unlikely to benefit from historical context.
+    def _get_state_memory_context(self, request: ModelRequest) -> str:
+        """Extract memory_context from the request state safely.
 
         Args:
-            query: The latest user query.
+            request: The model request.
 
         Returns:
-            True if memory should be injected.
+            The memory context string, or empty string.
         """
-        stripped = query.strip()
-        if len(stripped) < self.min_query_length:
-            logger.debug("memory_middleware.skip_short_query", query=stripped)
-            return False
-        return True
+        try:
+            state = request.state
+            if isinstance(state, dict):
+                ctx = state.get("memory_context", "")
+            elif hasattr(state, "memory_context"):
+                ctx = getattr(state, "memory_context", "")
+            else:
+                ctx = ""
+            return ctx if isinstance(ctx, str) and ctx.strip() else ""
+        except Exception:
+            return ""
+
+    def _has_memory_context(self, content: str) -> bool:
+        """Check whether the system prompt already contains a filled memory context.
+
+        Args:
+            content: System prompt content.
+
+        Returns:
+            True if the prompt already has a non-empty ``<memory_context>`` block.
+        """
+        match = re.search(
+            r"<memory_context>(.*?)</memory_context>",
+            content,
+            flags=re.DOTALL,
+        )
+        return match is not None and match.group(1).strip() != ""
 
     # ==================== Context Merging ====================
 
     def _merge_context(self, base_content: str, memory_context: str) -> str:
-        """Merge memory context into the system prompt naturally.
+        """Merge memory context into the system prompt.
 
-        If the base prompt already contains a <memory_context> block, it is
-        replaced with the new one to avoid duplication and stale context.
+        If the base prompt already contains a ``<memory_context>`` block, it is
+        replaced with the new one. Otherwise the context is appended.
 
         Args:
             base_content: Original system prompt content.
@@ -254,105 +275,189 @@ class MemoryMiddleware(AgentMiddleware):
                 flags=re.DOTALL,
             )
 
-        # Natural transition: append with clear structural separation
+        # Append with clear structural separation
         return f"{base_content.rstrip()}\n\n{memory_context}"
 
-    # ==================== Caching ====================
+    # ==================== Lifecycle Hooks ====================
 
-    def _normalize_query(self, query: str) -> str:
-        """Normalize query for cache key generation.
+    async def abefore_agent(
+        self,
+        state: dict[str, Any],
+        runtime: Any,
+    ) -> dict[str, Any] | None:
+        """Retrieve memory context before the agent loop starts.
 
-        Lowercases, strips extra whitespace, and removes trailing punctuation.
-
-        Args:
-            query: Raw user query.
-
-        Returns:
-            Normalized query string.
-        """
-        normalized = query.lower().strip()
-        normalized = normalized.rstrip(".,;:!?")
-        normalized = " ".join(normalized.split())
-        return normalized
-
-    def _query_similarity(self, q1: str, q2: str) -> float:
-        """Calculate Jaccard similarity between two queries.
+        LangChain calls this hook once before the agent begins execution.
+        We extract the user query from the last HumanMessage, perform
+        memory retrieval, and return a state update with the formatted
+        ``memory_context``.
 
         Args:
-            q1: First normalized query.
-            q2: Second normalized query.
+            state: The current agent state (includes ``messages``).
+            runtime: The LangGraph runtime context.
 
         Returns:
-            Similarity score in [0.0, 1.0].
+            State update dict with ``memory_context``, or ``None``.
         """
-        words1 = set(q1.split())
-        words2 = set(q2.split())
-        if not words1 or not words2:
-            return 0.0
-        intersection = words1 & words2
-        union = words1 | words2
-        return len(intersection) / len(union)
+        # Extract user query from the last HumanMessage
+        query = self._extract_last_user_query(state.get("messages", []))
+        if not query:
+            return None
 
-    async def _get_cached_memory(self, query: str) -> str:
-        """Get memory context with LRU and semantic-aware caching.
+        # Retrieve and format memory context
+        # Note: Short-term memory is now carried by LangGraph's MessagesState
+        # (state["messages"]), no manual storage needed.
+        context = await self.retrieve_memory_context(
+            query,
+            tiered_memory=self.tiered_memory,
+            memory_service=self.memory_service,
+            max_context_length=self.max_context_length,
+            relevance_threshold=self.relevance_threshold,
+        )
 
-        First attempts an exact match on the normalized query, then falls back
-        to Jaccard similarity for near-miss queries.
+        if context:
+            logger.debug("memory_middleware.before_agent_retrieved", query_len=len(query))
+            return {"memory_context": context}
+        return None
+
+    async def aafter_agent(
+        self,
+        state: dict[str, Any],
+        runtime: Any,
+    ) -> dict[str, Any] | None:
+        """Save conversation to long-term memory after the agent loop completes.
+
+        LangChain calls this hook once after the agent finishes execution.
+        We extract the last user-assistant exchange and persist it to
+        long-term memory for future cross-session retrieval.
+
+        Note: Short-term memory is no longer stored here — it is carried
+        by LangGraph's MessagesState (state["messages"]) and compressed by
+        SummarizationMiddleware when token limits are reached.
 
         Args:
-            query: The user query to search memory for.
+            state: The final agent state.
+            runtime: The LangGraph runtime context.
 
         Returns:
-            Formatted memory context string.
+            ``None`` (no state updates).
         """
-        normalized = self._normalize_query(query)
+        messages = state.get("messages", [])
 
-        # 1. Exact match
-        if normalized in self._cache:
-            self._cache.move_to_end(normalized)
-            logger.debug("memory_middleware.cache_hit_exact", query=normalized)
-            return self._cache[normalized]
+        # Find the last HumanMessage and AIMessage
+        last_human = None
+        last_ai = None
+        for msg in reversed(messages):
+            if last_ai is None and isinstance(msg, AIMessage) and not msg.tool_calls:
+                last_ai = msg
+            elif last_human is None and isinstance(msg, HumanMessage):
+                last_human = msg
+            if last_human and last_ai:
+                break
 
-        # 2. Semantic similarity match
-        for cached_query in list(self._cache.keys()):
-            similarity = self._query_similarity(normalized, cached_query)
-            if similarity >= _CACHE_SIMILARITY_THRESHOLD:
-                self._cache.move_to_end(cached_query)
-                logger.debug(
-                    "memory_middleware.cache_hit_similar",
-                    query=normalized,
-                    cached=cached_query,
-                    similarity=round(similarity, 2),
-                )
-                return self._cache[cached_query]
+        if not last_human or not last_ai:
+            return None
 
-        # 3. Cache miss: retrieve from memory backends
-        context = await self._retrieve_memory(query)
+        user_text = self._extract_text(last_human.content)
+        ai_text = self._extract_text(last_ai.content)
 
-        # Update cache with LRU eviction
-        self._cache[normalized] = context
-        if len(self._cache) > _MAX_CACHE_SIZE:
-            self._cache.popitem(last=False)
-
-        return context
-
-    # ==================== Memory Retrieval ====================
-
-    async def _retrieve_memory(self, query: str) -> str:
-        """Retrieve memory context from available backends with graceful degradation.
-
-        Tries tiered memory first; if it fails and flat MemoryService is
-        available, falls back to it.
-
-        Args:
-            query: The user query to search memory for.
-
-        Returns:
-            Formatted memory context string.
-        """
+        # Save to long-term memory only (short-term is handled by graph state)
         if self.tiered_memory:
             try:
-                return await self._retrieve_from_tiered(query)
+                combined = f"User: {user_text}\nAssistant: {ai_text}"
+                await self.tiered_memory.add_to_long_term(
+                    content=combined,
+                    metadata={},
+                )
+                logger.debug("memory_middleware.after_agent_saved")
+            except Exception as e:
+                logger.debug("memory_middleware.after_agent_save_failed", error=str(e))
+            return None
+
+        # Fallback to flat MemoryService
+        if self.memory_service and self.memory_service.is_enabled:
+            try:
+                await self.memory_service.add_messages(
+                    [last_human, last_ai],
+                    metadata={},
+                )
+            except Exception as e:
+                logger.debug("memory_middleware.after_agent_flat_failed", error=str(e))
+
+        return None
+
+    @staticmethod
+    def _extract_last_user_query(messages: list[Any]) -> str:
+        """Extract text from the last HumanMessage in the message list.
+
+        Handles both plain text and multi-modal content blocks.
+
+        Args:
+            messages: List of LangChain messages.
+
+        Returns:
+            Extracted text, or empty string.
+        """
+        for msg in reversed(messages):
+            if isinstance(msg, HumanMessage):
+                return MemoryMiddleware._extract_text(msg.content)
+        return ""
+
+    @staticmethod
+    def _extract_text(content: str | list[dict[str, Any]]) -> str:
+        """Extract plain text from content that may be multi-modal blocks.
+
+        Args:
+            content: Either a string or a list of content block dicts.
+
+        Returns:
+            Plain text string.
+        """
+        if isinstance(content, str):
+            return content
+        texts: list[str] = []
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "text":
+                texts.append(str(block.get("text", "")))
+        return "\n".join(texts)
+
+    # ==================== Public: Memory Retrieval ====================
+
+    @staticmethod
+    async def retrieve_memory_context(
+        query: str,
+        tiered_memory: TieredMemoryManager | None = None,
+        memory_service: MemoryService | None = None,
+        max_context_length: int = _MAX_MEMORY_CONTEXT_LENGTH,
+        relevance_threshold: float = _RELEVANCE_THRESHOLD,
+    ) -> str:
+        """Retrieve and format memory context before agent invocation.
+
+        This is the canonical entry point for pre-agent memory retrieval.
+        Callers should invoke this once before ``agent.astream()``, then pass
+        the result via ``CodingAgentState.memory_context`` in the initial state.
+
+        Retrieval order (graceful degradation):
+        1. Tiered memory (short-term → working → long-term)
+        2. Flat MemoryService (fallback)
+
+        Args:
+            query: The user query to search memory for.
+            tiered_memory: Tiered memory manager (preferred).
+            memory_service: Flat memory service (fallback).
+            max_context_length: Maximum length of formatted context.
+            relevance_threshold: Minimum relevance score for long-term memories.
+
+        Returns:
+            Formatted ``<memory_context>...</memory_context>`` string,
+            or empty string if no memories found.
+        """
+        # Prefer tiered memory
+        if tiered_memory:
+            try:
+                return await MemoryMiddleware._retrieve_tiered_static(
+                    query, tiered_memory, max_context_length, relevance_threshold
+                )
             except Exception as e:
                 logger.warning(
                     "memory_middleware.tiered_retrieval_failed",
@@ -360,9 +465,12 @@ class MemoryMiddleware(AgentMiddleware):
                     fallback="flat_memory",
                 )
 
-        if self.memory_service and self.memory_service.is_enabled:
+        # Fallback to flat MemoryService
+        if memory_service and memory_service.is_enabled:
             try:
-                return await self._retrieve_from_flat(query)
+                return await MemoryMiddleware._retrieve_flat_static(
+                    query, memory_service, max_context_length
+                )
             except Exception as e:
                 logger.warning(
                     "memory_middleware.flat_retrieval_failed",
@@ -371,55 +479,41 @@ class MemoryMiddleware(AgentMiddleware):
 
         return ""
 
-    async def _retrieve_from_tiered(self, query: str) -> str:
-        """Retrieve memory from TieredMemoryManager with structured formatting.
+    @staticmethod
+    async def _retrieve_tiered_static(
+        query: str,
+        tiered_memory: TieredMemoryManager,
+        max_context_length: int,
+        relevance_threshold: float,
+    ) -> str:
+        """Retrieve from TieredMemoryManager (static helper).
 
-        Retrieval is staged so that local memory layers (short-term, working)
-        are always returned even if long-term search fails or times out.
-
-        Args:
-            query: The user query.
-
-        Returns:
-            Formatted memory context string.
+        Short-term memory is no longer retrieved here — it is carried
+        by LangGraph's MessagesState (state["messages"]). Only working
+        memory and long-term memory are fetched for context injection.
         """
-        assert self.tiered_memory is not None
-
-        # ---- Stage 1: Short-term memory (local, synchronous) ----
-        short_term_items: list[str] = []
-        try:
-            for mem in self.tiered_memory.short_term.get_recent(5):
-                content = mem.content.strip()
-                if content:
-                    short_term_items.append(f"- {content[:200]}")
-        except Exception as e:
-            logger.debug("memory_middleware.short_term_failed", error=str(e))
-
-        # ---- Stage 2: Working memory (local, synchronous) ----
         working_items: list[str] = []
         try:
-            for mem in self.tiered_memory.working.get_active()[:3]:
+            for mem in tiered_memory.working.get_active()[:3]:
                 content = mem.content.strip()
                 if content:
                     working_items.append(f"- [{mem.task_id}] {content[:150]}")
         except Exception as e:
             logger.debug("memory_middleware.working_failed", error=str(e))
 
-        # ---- Stage 3: Long-term memory (async, may timeout) ----
         long_term_items: list[str] = []
         try:
             results = await asyncio.wait_for(
-                self.tiered_memory.search_long_term(query, limit=5),
+                tiered_memory.search_long_term(query, limit=5),
                 timeout=3.0,
             )
             for r in results:
-                if r.relevance_score < self.relevance_threshold:
+                if r.relevance_score < relevance_threshold:
                     continue
                 content = r.memory.content.strip()
                 if not content:
                     continue
 
-                # Freshness indicator based on decay
                 if r.decay_factor >= 0.8:
                     indicator = ""
                 elif r.decay_factor >= 0.5:
@@ -429,7 +523,6 @@ class MemoryMiddleware(AgentMiddleware):
                 else:
                     indicator = " [old]"
 
-                # Category hint for high-importance items
                 category_hint = ""
                 if r.memory.importance_score >= 0.6:
                     category_hint = f" [{r.memory.category.value}]"
@@ -442,22 +535,20 @@ class MemoryMiddleware(AgentMiddleware):
         except Exception as e:
             logger.debug("memory_middleware.long_term_failed", error=str(e))
 
-        return self._format_context(short_term_items, working_items, long_term_items)
+        return MemoryMiddleware._format_context_static(
+            [], working_items, long_term_items, max_context_length
+        )
 
-    async def _retrieve_from_flat(self, query: str) -> str:
-        """Retrieve memory from flat MemoryService with structured formatting.
-
-        Args:
-            query: The user query.
-
-        Returns:
-            Formatted memory context string.
-        """
-        assert self.memory_service is not None
-
+    @staticmethod
+    async def _retrieve_flat_static(
+        query: str,
+        memory_service: MemoryService,
+        max_context_length: int,
+    ) -> str:
+        """Retrieve from flat MemoryService (static helper)."""
         try:
             memories = await asyncio.wait_for(
-                self.memory_service.search_relevant_memories(query),
+                memory_service.search_relevant_memories(query),
                 timeout=3.0,
             )
             if not memories:
@@ -481,7 +572,9 @@ class MemoryMiddleware(AgentMiddleware):
             if not items:
                 return ""
 
-            return self._format_context([], [], items)
+            return MemoryMiddleware._format_context_static(
+                [], [], items, max_context_length
+            )
         except asyncio.TimeoutError:
             logger.debug("memory_middleware.flat_timeout", query=query)
             return ""
@@ -489,31 +582,30 @@ class MemoryMiddleware(AgentMiddleware):
             logger.debug("memory_middleware.flat_failed", error=str(e))
             return ""
 
-    # ==================== Formatting ====================
-
-    def _format_context(
-        self,
+    @staticmethod
+    def _format_context_static(
         short_term_items: list[str],
         working_items: list[str],
         long_term_items: list[str],
+        max_context_length: int,
     ) -> str:
         """Format memory items into a structured, length-bounded context block.
 
-        Sections are ordered by temporal relevance: recent session -> active
-        tasks -> historical interactions. Each section is truncated to respect
-        the overall length budget.
+        Sections are ordered by temporal relevance: recent session → active
+        tasks → historical interactions.
 
         Args:
             short_term_items: Short-term memory bullet points.
             working_items: Working memory bullet points.
             long_term_items: Long-term memory bullet points.
+            max_context_length: Maximum total length.
 
         Returns:
-            Formatted memory context string, or empty if no items.
+            Formatted ``<memory_context>...</memory_context>`` string.
         """
         sections: list[tuple[str, list[str]]] = []
-        if short_term_items:
-            sections.append(("Recent Session Context", short_term_items))
+        # Short-term memory is now carried by LangGraph's MessagesState
+        # and does not need to be injected into the system prompt.
         if working_items:
             sections.append(("Active Tasks", working_items))
         if long_term_items:
@@ -522,9 +614,8 @@ class MemoryMiddleware(AgentMiddleware):
         if not sections:
             return ""
 
-        # Build with per-section length budgeting
         parts: list[str] = []
-        budget = self.max_context_length - 200  # Reserve for wrapper text
+        budget = max_context_length - 200  # Reserve for wrapper text
 
         for title, items in sections:
             if budget <= 0:
@@ -535,7 +626,6 @@ class MemoryMiddleware(AgentMiddleware):
             full_section = header + body
 
             if len(full_section) > budget:
-                # Truncate items to fit within budget
                 truncated: list[str] = []
                 used = len(header)
                 for item in items:
@@ -552,7 +642,7 @@ class MemoryMiddleware(AgentMiddleware):
                 full_section = header + "\n".join(truncated)
 
             parts.append(full_section)
-            budget -= len(full_section) + 2  # Account for \n\n separator
+            budget -= len(full_section) + 2
 
         if not parts:
             return ""
@@ -567,7 +657,3 @@ class MemoryMiddleware(AgentMiddleware):
             f"{body}\n"
             "</memory_context>"
         )
-
-    def clear_cache(self) -> None:
-        """Clear the memory context cache."""
-        self._cache.clear()

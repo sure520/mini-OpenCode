@@ -37,7 +37,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
 
-from mini_opencode.server.deps import get_agent, get_active_memory
+from mini_opencode.server.deps import get_agent
 
 logger = structlog.get_logger()
 
@@ -413,17 +413,6 @@ async def coding_agent_endpoint(input_data: RunAgentInput, request: Request):
                 run_id=run_id,
             )
         )
-
-        # Save conversation to memory
-        try:
-            memory = get_active_memory()
-            if memory and hasattr(memory, "add_message"):
-                memory.add_message(
-                    user_content,
-                    metadata={"role": "human", "thread_id": thread_id},
-                )
-        except Exception:
-            pass
 
     return StreamingResponse(
         event_generator(),

@@ -12,6 +12,7 @@ from mini_opencode.agents.middleware import MemoryMiddleware
 from mini_opencode.config import get_config_section
 from mini_opencode.models import init_chat_model
 from mini_opencode.prompts import apply_prompt_template
+from mini_opencode.prompts.templates.prompts import SUMMARY_TEMPLATE
 from mini_opencode.services.memory.tiered_memory import TieredMemoryManager
 from mini_opencode.services.memory_service import MemoryService
 from mini_opencode.skills import load_skills
@@ -121,10 +122,19 @@ def create_coding_agent(
         MEMORY_CONTEXT='',
     )
 
-    # Create memory middleware for dynamic memory retrieval
+    # Create memory middleware for message validation and state-based memory injection.
+    # Memory retrieval now happens before agent invocation (see retrieve_memory_context).
     memory_middleware = MemoryMiddleware(
         tiered_memory=tiered_memory,
         memory_service=memory_service,
+    )
+    # TODO: Currently, the summarization model is hardcoded, 
+    # And support for passing in a custom summarization model will be provided later.
+    summary_middleware = SummarizationMiddleware(
+        model=model,
+        trigger=("tokens", 200000),
+        keep=("messages", 12),
+        summary_prompt=SUMMARY_TEMPLATE,
     )
 
     agent = create_agent(
@@ -136,13 +146,14 @@ def create_coding_agent(
         system_prompt=system_prompt,
         state_schema=CodingAgentState,  # type: ignore
         checkpointer=checkpointer,
-        middleware=[memory_middleware],
+        middleware=[summary_middleware, memory_middleware],
         name='coding_agent',
         **kwargs,
     )
 
-    # Attach memory service to agent for later use
+    # Attach memory service and middleware to agent for callers to use
     agent.memory_service = memory_service  # type: ignore
+    agent.memory_middleware = memory_middleware  # type: ignore
 
     return agent
 
