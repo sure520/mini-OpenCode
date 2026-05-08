@@ -1,4 +1,4 @@
-from langchain.messages import AnyMessage
+from langchain_core.messages import AnyMessage
 from textual.app import ComposeResult
 from textual.containers import Vertical, VerticalScroll
 

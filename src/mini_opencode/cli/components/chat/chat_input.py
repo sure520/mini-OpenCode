@@ -41,7 +41,12 @@ def parse_image_paths(text: str) -> tuple[str, list[str]]:
     return cleaned, image_paths
 
 class ChatTextArea(TextArea):
-    """Custom TextArea that captures Enter and Shift+Enter keys."""
+    """Custom TextArea that captures Enter and Shift+Enter keys.
+
+    When ``slash_menu_active`` is ``True``, Tab / Up / Down / Escape
+    are also intercepted so the ``SlashCommandMenu`` can be
+    navigated without the TextArea consuming those keys.
+    """
 
     class EnterPressed(Message):
         """Message sent when Enter is pressed (without Shift)."""
@@ -51,7 +56,41 @@ class ChatTextArea(TextArea):
         """Message sent when Shift+Enter is pressed."""
         pass
 
+    class SlashMenuAction(Message):
+        """Action triggered for slash command menu navigation."""
+
+        def __init__(self, action: str) -> None:
+            self.action = action  # "complete" | "up" | "down" | "dismiss"
+            super().__init__()
+
+    # Set by ToadPrompt when the SlashCommandMenu is visible.
+    slash_menu_active: bool = False
+
     def on_key(self, event: events.Key) -> None:
+        # When the slash command menu is visible, intercept navigation
+        # keys so they go to the menu instead of the TextArea.
+        if self.slash_menu_active:
+            if event.key == "tab":
+                self.post_message(self.SlashMenuAction("complete"))
+                event.prevent_default()
+                event.stop()
+                return
+            elif event.key == "up":
+                self.post_message(self.SlashMenuAction("up"))
+                event.prevent_default()
+                event.stop()
+                return
+            elif event.key == "down":
+                self.post_message(self.SlashMenuAction("down"))
+                event.prevent_default()
+                event.stop()
+                return
+            elif event.key == "escape":
+                self.post_message(self.SlashMenuAction("dismiss"))
+                event.prevent_default()
+                event.stop()
+                return
+
         if event.key == "shift+enter":
             self.post_message(self.ShiftEnterPressed())
             event.prevent_default()
@@ -228,6 +267,37 @@ class ChatInput(Container):
     @on(ChatTextArea.Changed)
     def on_text_changed(self, event: ChatTextArea.Changed) -> None:
         self._update_button_state()
+        self._maybe_open_file_picker(event.text_area.text)
+
+    def _maybe_open_file_picker(self, text: str) -> None:
+        """Pop up the fuzzy file picker when the user just typed `@`."""
+        if not text or text[-1] != "@":
+            return
+        # Avoid retriggering while the picker is already open.
+        if getattr(self, "_picker_open", False):
+            return
+        # Local import keeps Textual import graph small at module load.
+        from mini_opencode.cli.screens import FuzzyFilePicker
+
+        self._picker_open = True
+        self.app.push_screen(FuzzyFilePicker(), self._on_file_picked)
+
+    def _on_file_picked(self, path: str | None) -> None:
+        self._picker_open = False
+        if not self._text_area:
+            self.focus()
+            return
+        if not path:
+            self.focus()
+            return
+        # Replace the trailing `@` with `@<path> ` at cursor.
+        current = self._text_area.text
+        if current.endswith("@"):
+            self._text_area.text = current[:-1] + f"@{path} "
+        else:
+            self._text_area.insert(f"@{path} ")
+        self._update_button_state()
+        self.focus()
 
     @on(ChatTextArea.EnterPressed)
     def on_enter_pressed(self, event: ChatTextArea.EnterPressed) -> None:

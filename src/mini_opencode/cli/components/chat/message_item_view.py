@@ -1,6 +1,6 @@
 import json
 
-from langchain.messages import (
+from langchain_core.messages import (
     AIMessage,
     AnyMessage,
     HumanMessage,

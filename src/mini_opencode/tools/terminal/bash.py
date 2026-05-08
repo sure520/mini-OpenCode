@@ -12,21 +12,20 @@ Supports cross-platform execution:
 import asyncio
 import re
 import sys
-import threading
 from typing import Any
 
 from langchain.tools import ToolRuntime, tool
 
 from mini_opencode.config import get_config_section
 from mini_opencode.project import project
+from mini_opencode.services.shell import get_shared_shell
 from mini_opencode.tools.reminders import generate_reminders
 
 from .terminal import CrossPlatformTerminal
 
-# Use a thread lock and global variable for the terminal instance
-# In a multi-user environment, this should ideally be stored in a session-specific context
-terminal_lock = threading.Lock()
-keep_alive_terminal: CrossPlatformTerminal | None = None
+# CrossPlatformTerminal kept around for the sandbox-disabled fallback path
+# in environments without an event loop (e.g. legacy unit tests).
+_legacy_terminal: CrossPlatformTerminal | None = None
 
 # Dangerous command patterns that should be blocked (cross-platform)
 DANGEROUS_PATTERNS = [
@@ -168,8 +167,6 @@ def bash_tool(
     Returns:
         str: The command output if successful, or error message if failed
     """
-    global keep_alive_terminal
-
     reminders = generate_reminders(runtime)
 
     # Security checks
@@ -196,26 +193,60 @@ def bash_tool(
     if not is_allowed_command(command):
         return f"Error: Command not allowed. Only basic file operations, package management, and development commands are permitted.{reminders}"
 
-    with terminal_lock:
-        try:
-            if keep_alive_terminal is None:
-                keep_alive_terminal = CrossPlatformTerminal(project.root_dir)
-            elif reset_cwd:
-                keep_alive_terminal.close()
-                keep_alive_terminal = CrossPlatformTerminal(project.root_dir)
-
-            output = keep_alive_terminal.execute(command, timeout=timeout)
-        except Exception as e:
-            output = f"Error executing command: {str(e)}"
-            # If terminal crashed, clear it so it can be recreated next time
-            if keep_alive_terminal:
-                try:
-                    keep_alive_terminal.close()
-                except Exception:
-                    pass
-            keep_alive_terminal = None
-
+    output = _run_via_shared_shell(command, reset_cwd or False, timeout or 60)
     return f"```\n{output}\n```{reminders}"
+
+
+def _run_via_shared_shell(command: str, reset_cwd: bool, timeout: int) -> str:
+    """Execute via the SharedShell so the user terminal stays in sync.
+
+    Falls back to a legacy CrossPlatformTerminal when no event loop exists
+    (e.g. unit tests that import this module synchronously).
+    """
+    global _legacy_terminal
+
+    shell = get_shared_shell()
+    if reset_cwd:
+        # Best-effort reset: change back to project root inside the shell.
+        try:
+            _run_coroutine_blocking(
+                shell.execute(f'cd "{project.root_dir}"', timeout=5)
+            )
+        except Exception:
+            pass
+
+    try:
+        output, exit_code = _run_coroutine_blocking(
+            shell.execute(command, timeout=timeout)
+        )
+    except RuntimeError:
+        # No event loop and we can't create one (e.g. nested loop). Fall
+        # back to the legacy non-shared terminal so we never lose the
+        # ability to run commands.
+        if _legacy_terminal is None or reset_cwd:
+            _legacy_terminal = CrossPlatformTerminal(project.root_dir)
+        return _legacy_terminal.execute(command, timeout=timeout)
+
+    if exit_code not in (0, None):
+        return output if output else f"[exit code {exit_code}]"
+    return output
+
+
+def _run_coroutine_blocking(coro: Any) -> Any:
+    """Run an awaitable from sync code, regardless of loop state."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+
+    # Already inside an event loop: schedule on it and wait synchronously
+    # via a fresh loop in a worker thread. LangGraph tool calls execute on
+    # a worker thread so this path is the common one in production.
+    import concurrent.futures
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(asyncio.run, coro)
+        return future.result()
 
 
 def _execute_in_sandbox(command: str, timeout: int) -> str | None:

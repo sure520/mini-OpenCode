@@ -1,9 +1,20 @@
+"""Controller for managing the AI agent and its interactions.
+
+Supports three modes:
+- "single": Traditional single-agent mode using create_coding_agent + astream.
+- "workflow": Multi-agent DAG workflow (Plan-Code-Test-Fix).
+- "subagents": Supervisor-Worker dynamic orchestration.
+
+All message output is routed through ToadConversation's block system.
+"""
+
 import asyncio
 import datetime
 import re
+import traceback
 from typing import Any
 
-from langchain.messages import (
+from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
     AnyMessage,
@@ -12,26 +23,32 @@ from langchain.messages import (
 )
 from langgraph.checkpoint.memory import MemorySaver
 from textual.app import App
-from textual.widgets import TabbedContent
 
 from mini_opencode import project
 from mini_opencode.agents import create_coding_agent
 from mini_opencode.agents.state import MultiAgentState
+from mini_opencode.agents.subagents_workflow import SubagentsWorkflowRunner
 from mini_opencode.agents.types import CoordinationState, TaskStatus
 from mini_opencode.agents.workflow import CodingWorkflowRunner, compile_coding_workflow
-from mini_opencode.cli.components import (
-    ChatView,
-    EditorTabs,
-    TerminalView,
-    TodoListView,
-    WorkflowView,
+from mini_opencode.cli.components.toad import (
+    PlanView,
+    ToadConversation,
+)
+from mini_opencode.cli.components.toad.toad_block import (
+    AgentResponseBlock,
+    ToolCallBlock,
 )
 from mini_opencode.cli.history import HistoryManager
-from mini_opencode.config import get_config_section
+from mini_opencode.config import (
+    get_config_section,
+    set_active_chat_model,
+    set_agent_mode,
+)
 from mini_opencode.config.memory_config import (
     get_tiered_memory_config,
     get_tiered_memory_enabled,
 )
+from mini_opencode.logging_config import get_agent_logger
 from mini_opencode.services import MemoryService
 from mini_opencode.services.memory.tiered_memory import TieredMemoryManager
 from mini_opencode.services.multimodal import get_multimodal_processor
@@ -42,10 +59,8 @@ from mini_opencode.tools.sandbox.manager import SandboxManager, get_sandbox_mana
 class AgentController:
     """Controller for managing the AI agent and its interactions.
 
-    Supports two modes:
-    - "single": Traditional single-agent mode using create_coding_agent + astream.
-    - "workflow": Multi-agent DAG workflow (Plan-Code-Test-Fix) using
-      CodingWorkflowRunner + astream(stream_mode=["updates"]).
+    Routes all output through ToadConversation's block system
+    instead of the old scattered ChatView / TerminalView / EditorTabs.
     """
 
     def __init__(self, app: 'App[Any]'):
@@ -60,6 +75,7 @@ class AgentController:
         self._cancelled = False
         self._mcp_manager = get_mcp_manager()
         self._config_watch_enabled = False
+        self._log = get_agent_logger()
 
         # Memory: dual-track (flat MemoryService or TieredMemoryManager)
         self._memory_service: MemoryService | None = None
@@ -69,8 +85,9 @@ class AgentController:
         self._sandbox_manager: SandboxManager | None = None
 
         # Workflow mode
-        self._mode: str = "single"  # "single" | "workflow"
+        self._mode: str = "single"  # "single" | "workflow" | "subagents"
         self._workflow_runner: CodingWorkflowRunner | None = None
+        self._subagents_runner: SubagentsWorkflowRunner | None = None
 
         self._current_user_message: HumanMessage | None = None
         self._current_ai_message: AIMessage | None = None
@@ -91,27 +108,28 @@ class AgentController:
         if hasattr(self.app, "is_generating"):
             self.app.is_generating = value
 
+    # ==================== Conversation Helper ====================
+
+    def _conv(self) -> ToadConversation:
+        """Get the ToadConversation widget from the app."""
+        return self.app.query_one("#toad-conversation", ToadConversation)
+
+    # ==================== Init ====================
+
     async def init_agent(self, enable_config_watch: bool = True) -> None:
         """Initialize the agent, memory, sandbox, and workflow mode."""
-        terminal_view = self.app.query_one("#terminal-view", TerminalView)
+        conv = self._conv()
+        self._log.info("agent_initializing", session_id=self._session_id)
 
         # --- Load MCP tools ---
-        terminal_view.write("$ Loading MCP tools...")
         try:
             self._mcp_tools = await self._mcp_manager.load_tools()
             tool_count = len(self._mcp_tools)
-            if tool_count > 0:
-                terminal_view.write(
-                    f"- {tool_count} tool"
-                    f"{' is' if tool_count == 1 else 's are'} loaded.\n",
-                    True,
-                )
-            else:
-                terminal_view.write("- No tools found.\n", True)
         except Exception:
-            terminal_view.write("- Error loading tools.\n", True)
+            tool_count = 0
 
         self._mcp_manager.on_tools_updated(self._on_tools_updated)
+        self._log.info("mcp_tools_loaded", tool_count=tool_count)
 
         if enable_config_watch:
             await self.start_config_watch()
@@ -134,33 +152,17 @@ class AgentController:
                     mem0_enabled=memory_enabled,
                 )
                 self._tiered_memory.short_term.set_session(self._session_id)
-                st_cap = tiered_config.short_term_capacity
-                wm_cap = tiered_config.working_memory_capacity
-                lt_status = "Mem0" if self._tiered_memory.is_mem0_enabled else "off"
-                terminal_view.write(
-                    f"- Tiered memory enabled "
-                    f"(ST:{st_cap}/WM:{wm_cap}/LT:{lt_status})\n",
-                    True,
-                )
+                self._log.info("tiered_memory_initialized", user_id=memory_user_id)
             except Exception as e:
-                terminal_view.write(
-                    f"- Tiered memory init failed ({e}), falling back to flat.\n",
-                    True,
-                )
                 self._tiered_memory = None
+                self._log.warning("tiered_memory_init_failed", error=str(e))
 
         # Fallback to flat MemoryService if tiered is not active
         if self._tiered_memory is None:
             self._memory_service = MemoryService(
                 enabled=memory_enabled, user_id=memory_user_id
             )
-            if self._memory_service.is_enabled:
-                terminal_view.write(
-                    f"- Memory service (flat) enabled for user: {memory_user_id}\n",
-                    True,
-                )
-            else:
-                terminal_view.write("- Memory service disabled.\n", True)
+            self._log.info("flat_memory_initialized", user_id=memory_user_id, enabled=memory_enabled)
 
         # --- Initialize sandbox ---
         sandbox_enabled = get_config_section(['sandbox', 'enabled'])
@@ -170,17 +172,10 @@ class AgentController:
                 self._sandbox_manager = get_sandbox_manager(
                     project_root=str(project.root_dir)
                 )
-                stats = self._sandbox_manager.get_stats()
-                terminal_view.write(
-                    f"- Sandbox: enabled ({stats['provider']}, "
-                    f"network={stats['network_mode']})\n",
-                    True,
-                )
+                self._log.info("sandbox_initialized")
             except Exception as e:
-                terminal_view.write(f"- Sandbox init failed: {e}\n", True)
                 self._sandbox_manager = None
-        else:
-            terminal_view.write("- Sandbox: disabled\n", True)
+                self._log.warning("sandbox_init_failed", error=str(e))
 
         # --- Initialize workflow mode ---
         workflow_enabled = get_config_section(['workflow', 'enabled'])
@@ -191,22 +186,23 @@ class AgentController:
             default_mode = get_config_section(['workflow', 'default_mode'])
             self._mode = (
                 default_mode
-                if isinstance(default_mode, str) and default_mode in ("single", "workflow")
+                if isinstance(default_mode, str)
+                and default_mode in ("single", "workflow", "subagents")
                 else "single"
             )
             max_iter = get_config_section(['workflow', 'max_fix_iterations'])
             max_iter = max_iter if isinstance(max_iter, int) else 3
             self._workflow_runner = CodingWorkflowRunner(max_iterations=max_iter)
-
-        if self._mode == "workflow":
-            terminal_view.write(
-                "- Agent mode: workflow (Plan-Code-Test-Fix)\n", True
-            )
-        else:
-            terminal_view.write("- Agent mode: single\n", True)
+            if self._mode == "subagents":
+                try:
+                    self._subagents_runner = SubagentsWorkflowRunner(
+                        max_iterations=max_iter
+                    )
+                except Exception:
+                    self._mode = "single"
+                    self._subagents_runner = None
 
         # --- Load single-agent (always needed for single mode and session resume) ---
-        terminal_view.write("$ Loading agent...")
         try:
             self._coding_agent = create_coding_agent(
                 plugin_tools=self._mcp_tools,
@@ -214,14 +210,22 @@ class AgentController:
                 memory_service=self._memory_service,
                 tiered_memory=self._tiered_memory,
             )
-            terminal_view.write("- Agent loaded successfully.\n", True)
-            self.is_generating = False
-            if hasattr(self.app, 'focus_input'):
-                self.app.focus_input()
         except Exception as e:
-            terminal_view.write(f"- Error loading agent: {e}\n", True)
+            self._log.error("agent_load_failed", error=str(e))
+            conv.add_agent_response(f"Error loading agent: {e}")
             await asyncio.sleep(3)
             self.app.exit(1)
+            return
+
+        # Show a single clean welcome line
+        mem_status = "on" if (self._tiered_memory or (self._memory_service and self._memory_service.is_enabled)) else "off"
+        conv.add_agent_response(
+            f"**mini-OpenCode ready.** {tool_count} tools | memory {mem_status} | mode `{self._mode}`"
+        )
+        self.is_generating = False
+        if hasattr(self.app, 'focus_input'):
+            self.app.focus_input()
+        self._log.info("agent_initialized", mode=self._mode, tools=tool_count, memory=mem_status)
 
     # ==================== User Input Handling ====================
 
@@ -230,46 +234,68 @@ class AgentController:
         self._cancelled = False
         self._current_user_message = user_message
         self._current_ai_message = None
-        self.process_outgoing_message(user_message)
         self.is_generating = True
+
+        content_preview = str(user_message.content)[:200] if user_message.content else "(empty)"
+        self._log.info("user_input_received", mode=self._mode, content_preview=content_preview)
 
         await asyncio.sleep(0)
 
         try:
             if self._mode == "workflow" and self._workflow_runner:
                 await self._handle_workflow_input(user_message)
+            elif self._mode == "subagents":
+                await self._handle_subagents_input(user_message)
             else:
                 await self._handle_single_agent_input(user_message)
         except asyncio.CancelledError:
             self._cancelled = True
-            terminal_view = self.app.query_one("#terminal-view", TerminalView)
-            terminal_view.write("\n$ [Operation cancelled]")
+            self._log.warning("agent_cancelled")
         except Exception as e:
             if not self._cancelled:
-                error_message = AIMessage(
-                    content=f"❌ **An error occurred:** {str(e)}\n\nPlease try again."
+                conv = self._conv()
+                tb = traceback.format_exc()
+                # Show a user-friendly error with a short traceback hint
+                short_tb = tb.splitlines()[-2:] if tb else []
+                conv.add_agent_response(
+                    f"An error occurred: {e}\n"
+                    + ("\n".join(short_tb) if short_tb else "")
+                    + "\nPlease try again."
                 )
-                self.process_incoming_message(error_message)
+                self._log.error("agent_error", error=str(e), traceback=traceback.format_exc())
         finally:
             self.is_generating = False
             if not self._cancelled:
                 await self.save_current_history()
-            if hasattr(self.app, 'focus_input'):
-                self.app.focus_input()
+            conv = self._conv()
+            conv.focus_prompt()
+            self._log.info("agent_turn_completed", cancelled=self._cancelled)
 
     async def _handle_single_agent_input(self, user_message: HumanMessage) -> None:
-        """Handle input in single-agent mode (existing astream logic)."""
+        """Handle input in single-agent mode (existing astream logic).
+
+        LangGraph ``stream_mode=["messages", "updates"]`` fires BOTH
+        streaming chunks (``messages``) and complete node outputs
+        (``updates``).  To avoid showing the same AI text twice we
+        track ``_streaming_ai_shown``: when the streaming phase has
+        already rendered the content, the ``updates`` phase only
+        processes tool-calls (which are NOT present in chunks).
+        """
         if not self._coding_agent:
-            error_message = AIMessage(
-                content=(
-                    "❌ **Agent not initialized.** "
-                    "Please restart the application."
-                )
+            self._conv().add_agent_response(
+                "Agent not initialized. Please restart the application."
             )
-            self.process_incoming_message(error_message)
             return
 
+        conv = self._conv()
         current_ai_message: AIMessageChunk | None = None
+        agent_block: AgentResponseBlock | None = None
+        # Track whether we already displayed AI content via streaming.
+        # If True, the ``updates`` handler will NOT create another block.
+        streaming_ai_shown: bool = False
+        stream_start = datetime.datetime.now()
+        self._log.info("llm_stream_started")
+
         try:
             async for event_type, chunk in self._coding_agent.astream(
                 {"messages": [user_message]},
@@ -284,53 +310,75 @@ class AgentController:
                 if event_type == "messages":
                     message_chunk, _ = chunk
                     if isinstance(message_chunk, AIMessageChunk):
+                        streaming_ai_shown = True
                         if current_ai_message is None:
                             current_ai_message = message_chunk
-                            self.process_incoming_message(current_ai_message)
+                            agent_block = conv.add_agent_response(
+                                current_ai_message.content or ""
+                            )
                         else:
                             current_ai_message += message_chunk
-                            self.update_incoming_message(
-                                current_ai_message, update_tools=False
+                            conv.update_agent_response(
+                                current_ai_message.content or ""
                             )
 
                 elif event_type == 'updates':
                     current_ai_message = None
+                    agent_block = None
+                    # NOTE: Do NOT reset streaming_ai_shown here!
+                    # It must remain True so the updates handler can
+                    # skip the duplicate content.  Reset happens at the
+                    # END of this block, after all messages are processed.
 
-                    roles = chunk.keys()
-                    for role in roles:
+                    for role, node_output in chunk.items():
                         if self._cancelled:
                             break
-                        messages: list[AnyMessage] = chunk[role].get('messages', [])
+                        if node_output is None:
+                            continue
+                        self._log.info("node_completed", node=role)
+                        messages: list[AnyMessage] = node_output.get('messages', []) if isinstance(node_output, dict) else []
                         for message in messages:
                             if self._cancelled:
                                 break
                             await asyncio.sleep(0)
                             if isinstance(message, AIMessage):
                                 self._current_ai_message = message
-                                self.update_incoming_message(
-                                    message, update_tools=True
-                                )
+                                # Only add a new content block if the
+                                # streaming phase did NOT already show
+                                # this text (e.g. when there were only
+                                # tool-calls and no visible content).
+                                if message.content and not streaming_ai_shown:
+                                    conv.add_agent_response(message.content)
+                                    self._log.info(
+                                        "ai_response",
+                                        content_length=len(message.content),
+                                        streamed=False,
+                                    )
+                                elif streaming_ai_shown:
+                                    self._log.info(
+                                        "ai_response",
+                                        content_length=len(message.content),
+                                        streamed=True,
+                                    )
+                                # Always process tool-calls – they are
+                                # NOT included in AIMessageChunk stream.
                                 if message.tool_calls:
-                                    self.process_tool_call_message(message)
+                                    self._process_tool_call_message(message)
                             elif isinstance(message, ToolMessage):
-                                self.process_incoming_message(message)
-                                self.process_tool_message(message)
+                                self._process_tool_message(message)
+
+                    # NOW reset for the next node
+                    streaming_ai_shown = False
         except asyncio.CancelledError:
             self._cancelled = True
-            terminal_view = self.app.query_one("#terminal-view", TerminalView)
-            terminal_view.write("\n$ [Operation cancelled]")
             self.is_generating = False
-            if hasattr(self.app, "focus_input"):
-                self.app.focus_input()
+
+        elapsed = (datetime.datetime.now() - stream_start).total_seconds()
+        self._log.info("llm_stream_completed", elapsed_seconds=round(elapsed, 2))
 
     async def _handle_workflow_input(self, user_message: HumanMessage) -> None:
         """Handle input in workflow mode (Plan-Code-Test-Fix DAG)."""
-        terminal_view = self.app.query_one("#terminal-view", TerminalView)
-        workflow_view = self.app.query_one("#workflow-view", WorkflowView)
-        bottom_tabs = self.app.query_one("#bottom-right-tabs", TabbedContent)
-
-        # Switch to workflow tab
-        bottom_tabs.active = "workflow-tab"
+        conv = self._conv()
 
         # Get memory context
         memory_context = await self._get_memory_context_async(user_message.content)
@@ -362,7 +410,7 @@ class AgentController:
 
         # Compile workflow and stream updates
         compiled = compile_coding_workflow()
-        terminal_view.write("$ Workflow started (Plan-Code-Test-Fix)")
+        conv.add_shell_result("$ Workflow started (Plan-Code-Test-Fix)")
 
         final_state: dict[str, Any] | None = None
 
@@ -381,7 +429,6 @@ class AgentController:
                     if self._cancelled:
                         break
 
-                    # Extract progress info from node output
                     subtasks = node_output.get("subtasks", [])
                     coordination = node_output.get(
                         "coordination", CoordinationState()
@@ -393,67 +440,83 @@ class AgentController:
                         else node_name
                     )
 
-                    # Update workflow view
-                    subtask_dicts = []
-                    for t in subtasks:
-                        if hasattr(t, 'to_dict'):
-                            subtask_dicts.append(t.to_dict())
-                        elif isinstance(t, dict):
-                            subtask_dicts.append(t)
+                    # Update plan view in sidebar
+                    self._update_plan_from_subtasks(subtasks)
 
-                    workflow_view.update_status(
-                        phase=phase,
-                        subtasks=subtask_dicts,
-                        iteration=coordination.iteration_count
-                        if hasattr(coordination, 'iteration_count')
-                        else 0,
-                        max_iterations=coordination.max_iterations
-                        if hasattr(coordination, 'max_iterations')
-                        else max_iter,
-                    )
-
-                    terminal_view.write(
-                        f"  [{node_name}] phase: {phase}", muted=True
-                    )
-
+                    conv.add_shell_result(f"  [{node_name}] phase: {phase}")
                     final_state = node_output
 
         except asyncio.CancelledError:
             self._cancelled = True
-            terminal_view.write("\n$ [Workflow cancelled]")
-            workflow_view.clear_workflow()
+            conv.add_shell_result("$ [Workflow cancelled]")
             return
 
         # Extract and display result
         if final_state and not self._cancelled:
             runner = CodingWorkflowRunner()
             result_text = runner.get_result(final_state)
-            summary = runner.get_summary(final_state)
 
-            ai_response = AIMessage(content=result_text)
-            self.process_incoming_message(ai_response)
-            self._current_ai_message = ai_response
-
-            terminal_view.write(
-                f"\n$ Workflow complete: "
-                f"{summary['completed_tasks']}/{summary['total_tasks']} tasks, "
-                f"{summary['fix_iterations']} fix iterations"
-            )
+            conv.add_agent_response(result_text)
         elif not self._cancelled:
-            fallback = AIMessage(
-                content="Workflow completed but no final response was generated."
+            conv.add_agent_response(
+                "Workflow completed but no final response was generated."
             )
-            self.process_incoming_message(fallback)
-            self._current_ai_message = fallback
+
+    async def _handle_subagents_input(self, user_message: HumanMessage) -> None:
+        """Handle input in subagents mode (Supervisor-Worker)."""
+        conv = self._conv()
+
+        if self._subagents_runner is None:
+            max_iter = get_config_section(['workflow', 'max_fix_iterations'])
+            max_iter = max_iter if isinstance(max_iter, int) else 3
+            try:
+                self._subagents_runner = SubagentsWorkflowRunner(
+                    max_iterations=max_iter
+                )
+            except Exception as e:
+                conv.add_agent_response(f"Subagents runner init failed: {e}")
+                return
+
+        # Memory context (same pattern as workflow mode).
+        memory_context = await self._get_memory_context_async(user_message.content)
+        memory_user_id = get_config_section(['memory', 'user_id'])
+        memory_user_id = (
+            memory_user_id if isinstance(memory_user_id, str) else 'default'
+        )
+        if self._tiered_memory:
+            self._tiered_memory.add_task_context(
+                task_id=self._session_id,
+                content=user_message.content,
+                metadata={'type': 'subagents_request'},
+            )
+
+        conv.add_shell_result("$ Subagents started (Supervisor-Worker)")
+
+        try:
+            final_state = await self._subagents_runner.run(
+                user_request=str(user_message.content),
+                user_id=memory_user_id,
+                memory_context=memory_context,
+                config={"recursion_limit": 75},
+            )
+        except asyncio.CancelledError:
+            self._cancelled = True
+            conv.add_shell_result("$ [Subagents cancelled]")
+            return
+        except Exception as e:
+            conv.add_agent_response(f"Subagents failed: {e}")
+            return
+
+        if self._cancelled:
+            return
+
+        result_text = self._subagents_runner.get_result(final_state)
+        conv.add_agent_response(result_text)
 
     # ==================== Mode Management ====================
 
     def toggle_mode(self) -> str:
-        """Toggle between single-agent and workflow mode.
-
-        Returns:
-            The new mode name, or an error message.
-        """
+        """Toggle between single-agent and workflow mode."""
         if self.is_generating:
             return "Cannot switch mode while agent is running."
 
@@ -461,92 +524,167 @@ class AgentController:
         if not (isinstance(workflow_enabled, bool) and workflow_enabled):
             return "Workflow mode is not enabled in config. Set workflow.enabled: true."
 
+        old_mode = self._mode
         if self._mode == "single":
             self._mode = "workflow"
         else:
             self._mode = "single"
 
+        self._log.info("mode_toggled", from_mode=old_mode, to_mode=self._mode)
         return self._mode
 
-    # ==================== Message Display ====================
+    def switch_agent_mode(self, mode: str) -> str:
+        """Switch the active agent mode and persist it to config.yaml."""
+        if self.is_generating:
+            return "Cannot switch mode while agent is running."
+        if mode not in ("single", "workflow", "subagents"):
+            return f"Invalid mode: {mode!r}"
 
-    def process_outgoing_message(self, message: HumanMessage) -> None:
-        """Add user message to chat view."""
-        if self._cancelled:
-            return
-        chat_view = self.app.query_one("#chat-view", ChatView)
-        chat_view.add_message(message)
+        try:
+            set_agent_mode(mode)
+        except Exception as e:
+            return f"Failed to persist mode: {e}"
 
-    def process_incoming_message(self, message: AnyMessage) -> None:
-        """Add AI or tool message to chat view."""
-        if self._cancelled:
-            return
-        chat_view = self.app.query_one("#chat-view", ChatView)
-        chat_view.add_message(message)
+        max_iter = get_config_section(['workflow', 'max_fix_iterations'])
+        max_iter = max_iter if isinstance(max_iter, int) else 3
+        try:
+            if mode == "workflow" and self._workflow_runner is None:
+                self._workflow_runner = CodingWorkflowRunner(max_iterations=max_iter)
+            elif mode == "subagents" and self._subagents_runner is None:
+                self._subagents_runner = SubagentsWorkflowRunner(max_iterations=max_iter)
+        except Exception as e:
+            return f"Failed to initialize {mode} runner: {e}"
 
-    def update_incoming_message(
-        self, message: AnyMessage, update_tools: bool = True
-    ) -> None:
-        """Update the last message in chat view."""
-        if self._cancelled:
-            return
-        chat_view = self.app.query_one("#chat-view", ChatView)
-        chat_view.update_message(message, update_tools=update_tools)
+        self._mode = mode
+        self._log.info("agent_mode_switched", mode=mode)
+        conv = self._conv()
+        conv.add_shell_result(f"[Agent mode switched to: {mode}]")
+        return mode
+
+    def switch_chat_model(self, profile_name: str) -> str:
+        """Activate the given profile and rebuild the coding agent in-place."""
+        if self.is_generating:
+            return "Cannot switch model while agent is running."
+        try:
+            activated = set_active_chat_model(profile_name)
+        except KeyError:
+            return f"Model profile not found: {profile_name!r}"
+        except Exception as e:
+            return f"Failed to persist model switch: {e}"
+
+        try:
+            self._checkpointer = MemorySaver()
+            self._coding_agent = create_coding_agent(
+                plugin_tools=self._mcp_tools,
+                checkpointer=self._checkpointer,
+                memory_service=self._memory_service,
+                tiered_memory=self._tiered_memory,
+            )
+            self._workflow_runner = None
+            self._subagents_runner = None
+            max_iter = get_config_section(['workflow', 'max_fix_iterations'])
+            max_iter = max_iter if isinstance(max_iter, int) else 3
+            if self._mode == "workflow":
+                self._workflow_runner = CodingWorkflowRunner(max_iterations=max_iter)
+            elif self._mode == "subagents":
+                self._subagents_runner = SubagentsWorkflowRunner(max_iterations=max_iter)
+        except Exception as e:
+            return f"Model activated in config but agent rebuild failed: {e}"
+
+        conv = self._conv()
+        model_name = activated.get("model", profile_name)
+        conv.add_shell_result(
+            f"[Chat model switched to: {profile_name} ({model_name})]"
+        )
+        self._log.info("chat_model_switched", profile=profile_name, model=model_name)
+        return profile_name
 
     # ==================== Tool Call Handling ====================
 
-    def process_tool_call_message(self, message: AIMessage) -> None:
-        """Handle tool calls from the agent."""
+    def _process_tool_call_message(self, message: AIMessage) -> None:
+        """Handle tool calls from the agent - add ToolCallBlock to conversation."""
         if self._cancelled:
             return
-        terminal_view = self.app.query_one("#terminal-view", TerminalView)
-        todo_list_view = self.app.query_one("#todo-list-view", TodoListView)
-        editor_tabs = self.app.query_one("#editor-tabs", EditorTabs)
-        bottom_right_tabs = self.app.query_one("#bottom-right-tabs", TabbedContent)
+        conv = self._conv()
+        plan_view = self._try_get_plan_view()
 
         for tool_call in message.tool_calls:
             if self._cancelled:
                 break
             tool_name = tool_call["name"]
             tool_args = tool_call["args"]
-            preview = self._format_tool_call_preview(tool_name, tool_args)
             tool_id = tool_call.get("id")
+
+            self._log.info(
+                "tool_call",
+                tool=tool_name,
+                tool_id=tool_id,
+                args_preview=str(tool_args)[:500],
+            )
+
+            # Add tool call block to conversation
+            block = conv.add_tool_call(tool_name, tool_args, tool_id)
+
+            # Track terminal / file tool calls for result routing
             if tool_name in {"bash", "tree", "grep", "ls"} and tool_id:
                 self._terminal_tool_calls.append(tool_id)
-                terminal_view.write(preview or f"$ {tool_name}")
-                bottom_right_tabs.active = "terminal-tab"
-            elif tool_name == "todo_write":
-                bottom_right_tabs.active = "todo-tab"
-                todo_list_view.update_items(tool_args["todos"])
-            elif tool_name == "read":
-                editor_tabs.open_file(tool_args["path"])
-            elif tool_name == "write":
-                editor_tabs.open_file(tool_args["path"], tool_args.get("content"))
-                if tool_id:
-                    self._file_modification_tool_calls[tool_id] = tool_args["path"]
-            elif tool_name == "edit":
-                editor_tabs.open_file(tool_args["path"])
-                if tool_id:
-                    self._file_modification_tool_calls[tool_id] = tool_args["path"]
+            elif tool_name in {"write", "edit"} and tool_id:
+                self._file_modification_tool_calls[tool_id] = tool_args["path"]
 
-    def process_tool_message(self, message: ToolMessage) -> None:
-        """Handle tool results."""
+            # Update plan view for todo_write
+            if tool_name == "todo_write" and plan_view:
+                plan_view.update_from_todos(tool_args.get("todos", []))
+
+    def _process_tool_message(self, message: ToolMessage) -> None:
+        """Handle tool results - attach to ToolCallBlock."""
         if self._cancelled:
             return
-        terminal_view = self.app.query_one("#terminal-view", TerminalView)
+        conv = self._conv()
         tool_call_id = message.tool_call_id
-        if tool_call_id and tool_call_id in self._terminal_tool_calls:
-            output = self._extract_code(str(message.content))
-            terminal_view.write(
-                output if output.strip() != "" else "\n(empty)\n",
-                muted=True,
-            )
-            self._terminal_tool_calls.remove(tool_call_id)
-        elif tool_call_id and tool_call_id in self._file_modification_tool_calls:
-            path = self._file_modification_tool_calls[tool_call_id]
-            del self._file_modification_tool_calls[tool_call_id]
-            editor_tabs = self.app.query_one("#editor-tabs", EditorTabs)
-            editor_tabs.open_file(path)
+        content_str = str(message.content)
+
+        self._log.info(
+            "tool_result",
+            tool_call_id=tool_call_id,
+            result_length=len(content_str),
+            status=message.status if hasattr(message, 'status') else None,
+        )
+
+        if tool_call_id:
+            # Route to the corresponding ToolCallBlock
+            conv.add_tool_result(tool_call_id, content_str)
+
+            # Clean up tracking lists
+            if tool_call_id in self._terminal_tool_calls:
+                self._terminal_tool_calls.remove(tool_call_id)
+            if tool_call_id in self._file_modification_tool_calls:
+                del self._file_modification_tool_calls[tool_call_id]
+
+    def _try_get_plan_view(self) -> PlanView | None:
+        """Safely get the PlanView widget."""
+        try:
+            return self.app.query_one("#plan-view", PlanView)
+        except Exception:
+            return None
+
+    def _update_plan_from_subtasks(self, subtasks: list[Any]) -> None:
+        """Update the PlanView from workflow subtasks."""
+        plan_view = self._try_get_plan_view()
+        if plan_view is None:
+            return
+
+        entries = []
+        for t in subtasks:
+            if hasattr(t, 'to_dict'):
+                d = t.to_dict()
+            elif isinstance(t, dict):
+                d = t
+            else:
+                continue
+            entries.append(d)
+
+        if entries:
+            plan_view.update_from_todos(entries)
 
     # ==================== History ====================
 
@@ -568,14 +706,7 @@ class AgentController:
             pass
 
     async def _get_memory_context_async(self, query: str) -> str:
-        """Get memory context string for prompt injection.
-
-        Args:
-            query: The user query to search memory for.
-
-        Returns:
-            Formatted memory context string.
-        """
+        """Get memory context string for prompt injection."""
         if self._tiered_memory:
             context = self._tiered_memory.get_memory_context(query)
             try:
@@ -604,7 +735,7 @@ class AgentController:
     def _format_tool_call_preview(
         self, tool_name: str, tool_args: dict[str, Any]
     ) -> str | None:
-        """Format a tool call for the terminal view."""
+        """Format a tool call for display."""
         if tool_name == "bash":
             command = tool_args.get("command")
             return f"$ {command}" if command else "$ bash"
@@ -616,36 +747,16 @@ class AgentController:
         if tool_name == "grep":
             pattern = tool_args.get("pattern")
             path = tool_args.get("path")
-            glob = tool_args.get("glob")
-            output_mode = tool_args.get("output_mode")
             parts: list[str] = ["$ grep"]
             if pattern:
                 parts.append(str(pattern))
             if path:
                 parts.append(str(path))
-            if glob:
-                parts.append(f"--glob={glob}")
-            if output_mode:
-                parts.append(f"--output={output_mode}")
             return " ".join(parts)
         if tool_name == "ls":
             path = tool_args.get("path") or "."
-            match = tool_args.get("match")
-            ignore = tool_args.get("ignore")
-            parts = ["$ ls", str(path)]
-            if match:
-                parts.append(f"--match={match}")
-            if ignore:
-                parts.append(f"--ignore={ignore}")
-            return " ".join(parts)
+            return f"$ ls {path}"
         return None
-
-    def _extract_code(self, text: str) -> str:
-        """Extract code from a markdown block."""
-        match = re.search(r"```(.*)```", text, re.DOTALL)
-        if match:
-            return match.group(1)
-        return text
 
     # ==================== MCP & Config Watch ====================
 
@@ -661,12 +772,11 @@ class AgentController:
                 tiered_memory=self._tiered_memory,
             )
 
-        terminal_view = self.app.query_one("#terminal-view", TerminalView)
+        conv = self._conv()
         tool_count = len(new_tools)
-        terminal_view.write(
-            f"\n$ [MCP tools reloaded: {tool_count} tool"
-            f"{' is' if tool_count == 1 else 's are'} available]\n",
-            True,
+        conv.add_shell_result(
+            f"[MCP tools reloaded: {tool_count} tool"
+            f"{' is' if tool_count == 1 else 's are'} available]"
         )
 
     async def start_config_watch(self) -> None:
@@ -682,18 +792,19 @@ class AgentController:
 
     async def reload_mcp_tools(self) -> None:
         """Manually reload MCP tools."""
-        terminal_view = self.app.query_one("#terminal-view", TerminalView)
-        terminal_view.write("$ Reloading MCP tools...")
+        conv = self._conv()
+        conv.add_shell_result("$ Reloading MCP tools...")
         try:
             await self._mcp_manager.reload_tools()
-            terminal_view.write("- MCP tools reloaded successfully.\n", True)
+            conv.add_shell_result("  MCP tools reloaded successfully.")
         except Exception as e:
-            terminal_view.write(f"- Error reloading MCP tools: {e}\n", True)
+            conv.add_shell_result(f"  Error reloading MCP tools: {e}")
 
     # ==================== Session Management ====================
 
     def clear_session(self) -> None:
         """Reset the agent session."""
+        self._log.info("session_cleared", old_session_id=self._session_id)
         self._checkpointer = MemorySaver()
         self._coding_agent = create_coding_agent(
             plugin_tools=self._mcp_tools,
@@ -712,15 +823,13 @@ class AgentController:
             self._tiered_memory.clear_session()
             self._tiered_memory.short_term.set_session(self._session_id)
 
-        # Clear workflow view
-        try:
-            workflow_view = self.app.query_one("#workflow-view", WorkflowView)
-            workflow_view.clear_workflow()
-        except Exception:
-            pass
+        # Clear conversation
+        conv = self._conv()
+        conv.clear_conversation()
 
     async def load_session(self, session_id: str, messages: list[AnyMessage]) -> None:
         """Load a previous session."""
+        self._log.info("session_loaded", session_id=session_id, message_count=len(messages))
         self._checkpointer = MemorySaver()
         self._coding_agent = create_coding_agent(
             plugin_tools=self._mcp_tools,
@@ -743,10 +852,25 @@ class AgentController:
         if self._tiered_memory:
             self._tiered_memory.short_term.set_session(session_id)
 
+        # Rebuild conversation UI from messages
+        conv = self._conv()
+        conv.clear_conversation()
+        for msg in messages:
+            if isinstance(msg, HumanMessage):
+                content = msg.content if isinstance(msg.content, str) else str(msg.content)
+                conv.add_user_message(content)
+            elif isinstance(msg, AIMessage):
+                if msg.content:
+                    conv.add_agent_response(msg.content)
+                if msg.tool_calls:
+                    for tc in msg.tool_calls:
+                        conv.add_tool_call(tc["name"], tc["args"], tc.get("id"))
+
     async def cleanup_sandbox(self) -> None:
         """Clean up sandbox resources."""
+        self._log.info("cleanup_started")
         if self._sandbox_manager:
             try:
                 await self._sandbox_manager.cleanup()
-            except Exception:
-                pass
+            except Exception as e:
+                self._log.warning("cleanup_failed", error=str(e))

@@ -1,0 +1,46 @@
+/* Toad-style TUI layout for mini-OpenCode */
+
+Screen {
+    layout: horizontal;
+    background: $background;
+}
+
+Header {
+    background: $primary;
+    color: $foreground;
+}
+
+Footer {
+    dock: bottom;
+    background: transparent;
+    color: $text-muted;
+}
+
+Footer .footer-key--key {
+    color: $text;
+    background: transparent;
+    padding: 0 1;
+}
+
+Footer .footer-key--description {
+    padding: 0 1 0 0;
+    color: $text-muted;
+    background: transparent;
+}
+
+/* Sidebar – hidden by default, shown on Ctrl+B */
+SideBar.-hidden {
+    display: none;
+}
+
+/* Conversation takes full remaining width */
+#toad-conversation {
+    width: 1fr;
+    height: 1fr;
+}
+
+/* Plan view in sidebar */
+PlanView {
+    border: none;
+    background: transparent;
+}

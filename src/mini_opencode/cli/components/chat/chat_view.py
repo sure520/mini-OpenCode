@@ -1,4 +1,4 @@
-from langchain.messages import AIMessage, AnyMessage, ToolMessage
+from langchain_core.messages import AIMessage, AnyMessage, ToolMessage
 from textual.app import ComposeResult
 from textual.containers import Vertical
 

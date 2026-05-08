@@ -1,10 +1,20 @@
+import asyncio
+import sys
+
 from textual import events
 from textual.containers import VerticalScroll
 from textual.widgets import Static
 
+from mini_opencode.services.shell import get_shared_shell
+
 
 class TerminalView(VerticalScroll):
-    """Terminal view component with mouse selection support"""
+    """Terminal view component with mouse selection support.
+
+    The view doubles as the visible end of the SharedShell:
+    - shell output is broadcast here via add_output_listener()
+    - keystrokes (when focused) are forwarded to the shell via write_input()
+    """
 
     DEFAULT_CSS = """
     TerminalView {
@@ -30,12 +40,48 @@ class TerminalView(VerticalScroll):
     }
     """
 
+    can_focus = True
+
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
         self._selecting = False
         self._selection_start = None
         self._selection_end = None
         self._selected_items = []
+        self._shell = None
+        self._line_buffer: str = ""
+
+    def on_mount(self) -> None:
+        """Subscribe to the shared shell output stream."""
+        try:
+            self._shell = get_shared_shell()
+            self._shell.add_output_listener(self._on_shell_output)
+            asyncio.create_task(self._shell.start())
+        except Exception as exc:
+            self.write(f"[shell init error: {exc}]\n")
+
+    def on_unmount(self) -> None:
+        if self._shell is not None:
+            try:
+                self._shell.remove_output_listener(self._on_shell_output)
+            except Exception:
+                pass
+
+    def _on_shell_output(self, text: str) -> None:
+        """Receive output from the shared shell and render line by line."""
+        if not text:
+            return
+        # The shell may emit partial chunks. Collect into a buffer and flush
+        # whole lines as separate Static widgets so selection works per-line.
+        self._line_buffer += text
+        while "\n" in self._line_buffer:
+            line, _, rest = self._line_buffer.partition("\n")
+            self._line_buffer = rest
+            if line:
+                self.app.call_from_thread(self.write, line)
+            else:
+                self.app.call_from_thread(self.write, "")
+        # Leave any trailing partial line in the buffer until a newline arrives.
 
     def write(self, text: str, muted: bool = False) -> None:
         """Add output to terminal"""
@@ -53,6 +99,46 @@ class TerminalView(VerticalScroll):
         self._selection_end = None
         for child in list(self.children):
             child.remove()
+
+    async def on_key(self, event: events.Key) -> None:
+        """Forward focused key presses to the shared shell."""
+        if self._shell is None:
+            return
+        # Don't intercept the global hotkeys (Ctrl+C/G/F1).
+        if event.key in ("ctrl+c", "ctrl+g", "f1"):
+            return
+        # Map Textual key names to raw characters/control codes.
+        char = self._key_to_chars(event)
+        if char is None:
+            return
+        try:
+            await self._shell.write_input(char)
+        except Exception as exc:
+            self.write(f"[shell write error: {exc}]")
+        event.stop()
+
+    @staticmethod
+    def _key_to_chars(event: events.Key) -> str | None:
+        """Translate a Textual Key event to bytes the shell expects."""
+        # Printable characters come through as event.character.
+        if event.character and event.character.isprintable():
+            return event.character
+        # Special keys we care about for an interactive shell.
+        mapping = {
+            "enter": "\n",
+            "tab": "\t",
+            "space": " ",
+            "backspace": "\x7f" if sys.platform != "win32" else "\b",
+            "escape": "\x1b",
+            "up": "\x1b[A",
+            "down": "\x1b[B",
+            "right": "\x1b[C",
+            "left": "\x1b[D",
+            "home": "\x1b[H",
+            "end": "\x1b[F",
+            "delete": "\x1b[3~",
+        }
+        return mapping.get(event.key)
 
     def _clear_selection(self) -> None:
         """Clear current selection"""

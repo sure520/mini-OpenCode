@@ -106,6 +106,17 @@ def get_config_section(key: str | list[str]) -> Any:
     return section
 
 
+def reset_config_cache() -> None:
+    """Invalidate the in-memory config cache so the next ``load_config()`` re-reads disk.
+
+    Used after writing ``config.yaml`` from the UI (SettingsScreen / AddModelScreen)
+    to make changes take effect without restarting the app.
+    """
+    global __config
+    with __lock:
+        __config = None
+
+
 if __name__ == "__main__":
     from pprint import pprint
     config_path = os.getenv("MINI_OPENCODE_CONFIG", "config.yaml")

@@ -10,6 +10,7 @@ from langgraph.checkpoint.memory import MemorySaver
 from mini_opencode import project
 from mini_opencode.agents.middleware import MemoryMiddleware
 from mini_opencode.config import get_config_section
+from mini_opencode.logging_config import get_agent_logger
 from mini_opencode.models import init_chat_model
 from mini_opencode.prompts import apply_prompt_template
 from mini_opencode.prompts.templates.prompts import SUMMARY_TEMPLATE
@@ -66,8 +67,12 @@ def create_coding_agent(
     Returns:
         The coding agent.
     """
+    log = get_agent_logger()
+
     # Initialize model
     model = init_chat_model()
+    model_name = getattr(model, 'model_name', None) or getattr(model, 'model', None) or str(type(model).__name__)
+    log.info("model_initialized", model=str(model_name))
 
     # Initialize memory service if not provided
     if memory_service is None:
@@ -104,6 +109,10 @@ def create_coding_agent(
             web_search_tool,
             write_tool,
         ]
+
+    tool_names = [t.name if hasattr(t, 'name') else str(t) for t in tools]
+    plugin_tool_names = [t.name if hasattr(t, 'name') else str(t) for t in plugin_tools]
+    log.info("tools_loaded", builtin_tools=tool_names, plugin_tools=plugin_tool_names)
 
     # Initialize system prompt
     skills_dir = Path(project.root_dir) / 'skills'
@@ -154,6 +163,8 @@ def create_coding_agent(
     # Attach memory service and middleware to agent for callers to use
     agent.memory_service = memory_service  # type: ignore
     agent.memory_middleware = memory_middleware  # type: ignore
+
+    log.info("coding_agent_created", total_tools=len(tools) + len(plugin_tools))
 
     return agent
 

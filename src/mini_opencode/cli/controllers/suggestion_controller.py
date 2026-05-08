@@ -2,134 +2,95 @@ from datetime import datetime
 from typing import Any
 
 from textual.app import App
-from textual.widgets import TabbedContent
 
 from mini_opencode import project
-from mini_opencode.cli.components import (
-    ChatInput,
-    ChatView,
-    SuggestionView,
-    TerminalView,
-)
+from mini_opencode.cli.components.toad import ToadConversation
+from mini_opencode.cli.components.toad.slash_command_menu import SlashCommandMenu
 
 from .command_controller import CommandController
 
 
 class SuggestionController:
-    """Controller for handling input suggestions."""
+    """Controller for handling input suggestions.
+
+    In the Toad-style UI, slash command suggestions are shown in a
+    ``SlashCommandMenu`` dropdown that appears above the prompt input.
+    The menu is managed by ``ToadPrompt`` which handles key events
+    for navigation and completion.
+
+    This controller provides the matching logic that can be called
+    from any component that needs slash command completions.
+    """
 
     def __init__(self, app: "App[Any]", command_controller: "CommandController"):
         self.app = app
         self.command_controller = command_controller
 
-    def update_suggestions(self, text: str) -> None:
-        """Update suggestions based on input text."""
-        suggestion_view = self.app.query_one("#suggestion-view", SuggestionView)
-        chat_view = self.app.query_one("#chat-view", ChatView)
-        chat_input = chat_view.query_one("#chat-input", ChatInput)
+    def _conv(self) -> ToadConversation:
+        return self.app.query_one("#toad-conversation", ToadConversation)
 
-        # Only show suggestions if text starts with / and has no spaces (first word)
+    def get_matching_commands(self, text: str) -> list[tuple[str, str]]:
+        """Return matching slash commands for the given input text.
+
+        Args:
+            text: The current input text (should start with ``/``).
+
+        Returns:
+            List of (command, description) tuples.
+        """
+        if not text.startswith("/") or " " in text:
+            return []
+        query = text.lower()
+        return [
+            (cmd, self.command_controller.COMMAND_DESCRIPTIONS.get(cmd, ""))
+            for cmd in self.command_controller.SLASH_COMMANDS
+            if cmd.startswith(query)
+        ]
+
+    def update_suggestions(self, text: str) -> None:
+        """Update suggestions based on input text.
+
+        This method is kept for backward compatibility.  The primary
+        slash menu logic is now handled directly by ``ToadPrompt``
+        via ``_update_slash_menu``.
+        """
+        # Only show suggestions if text starts with / and has no spaces
         if text.startswith("/") and " " not in text:
-            query = text.lower()
-            matches = [
-                cmd
-                for cmd in self.command_controller.SLASH_COMMANDS
-                if cmd.startswith(query)
-            ]
-            # Convert to list[str | dict[str, Any]]
-            suggestions: list[str | dict[str, Any]] = [cmd for cmd in matches]
-            suggestion_view.set_suggestions(suggestions)
-            chat_input.suggestions_active = len(matches) > 0
-            if matches:
-                self.app.query_one(
-                    "#bottom-right-tabs", TabbedContent
-                ).active = "terminal-tab"
+            matches = self.get_matching_commands(text)
+            # The actual menu display is handled by ToadPrompt.
+            # This method can be used as an alternative entry point
+            # for external callers that need to trigger suggestions.
         elif text.startswith("/resume "):
-            # Show session suggestions
             sessions = self.command_controller.history_manager.list_sessions(
                 project_root=project.root_dir
             )
-            if sessions:
-                # Format sessions for SuggestionView
-                session_suggestions: list[str | dict[str, Any]] = []
-                for s in sessions:
-                    timestamp_str = str(s["timestamp"])
-                    if isinstance(timestamp_str, str):
-                        try:
-                            dt = datetime.fromisoformat(timestamp_str)
-                            timestamp = dt.strftime("%Y-%m-%d %H:%M")
-                            preview_str = str(s["preview"])
-                            display_text = f"{timestamp} - {preview_str[:30]}..."
-                            session_suggestions.append(
-                                {"text": display_text, "value": str(s["id"]), "type": "session"}
-                            )
-                        except ValueError:
-                            continue
-
-                suggestion_view.set_suggestions(session_suggestions)
-                chat_input.suggestions_active = True
-                self.app.query_one(
-                    "#bottom-right-tabs", TabbedContent
-                ).active = "terminal-tab"
-            else:
-                suggestion_view.set_suggestions([])
-                chat_input.suggestions_active = False
-                # Only show the "No sessions" message when exactly typing "/resume "
-                # to avoid spamming while typing filters
-                if text == "/resume ":
-                    terminal_view = self.app.query_one("#terminal-view", TerminalView)
-                    terminal_view.write("No sessions available to resume.\n")
-                    self.app.query_one(
-                        "#bottom-right-tabs", TabbedContent
-                    ).active = "terminal-tab"
-        else:
-            suggestion_view.set_suggestions([])
-            chat_input.suggestions_active = False
+            if not sessions and text == "/resume ":
+                self._conv().add_shell_result("No sessions available to resume.")
 
     def navigate_suggestions(self, direction: int) -> None:
-        """Move selection in suggestions list."""
-        suggestion_view = self.app.query_one("#suggestion-view", SuggestionView)
-        suggestion_view.move_selection(direction)
+        """Move selection in suggestions list.
+
+        Delegates to the ``SlashCommandMenu`` if visible.
+        """
+        try:
+            menu = self.app.query_one("#slash-menu", SlashCommandMenu)
+            if menu.is_visible:
+                menu.move_selection(direction)
+        except Exception:
+            pass
 
     def select_suggestion(self) -> None:
-        """Handle suggestion selection."""
-        suggestion_view = self.app.query_one("#suggestion-view", SuggestionView)
-        selected = suggestion_view.get_selected()
-        if selected:
-            chat_view = self.app.query_one("#chat-view", ChatView)
-            chat_input = chat_view.query_one("#chat-input", ChatInput)
-            value = selected["value"]
-            suggestion_type = selected.get("type")
+        """Handle suggestion selection.
 
-            if suggestion_type == "session":
-                # Execute resume with the session ID
-                self.app.run_worker(self.command_controller.resume_session(value))
-                chat_input.text = ""
-            else:
-                # Normal slash command
-                chat_input.text = value
-                if value == "/resume":
-                    # Check if sessions exist before prompting
-                    sessions = self.command_controller.history_manager.list_sessions(
-                        project_root=project.root_dir
-                    )
-                    if not sessions:
-                        terminal_view = self.app.query_one(
-                            "#terminal-view", TerminalView
-                        )
-                        terminal_view.write("No sessions available to resume.\n")
-                        self.app.query_one(
-                            "#bottom-right-tabs", TabbedContent
-                        ).active = "terminal-tab"
-                        chat_input.text = ""  # Clear instead of "/resume "
-                    else:
-                        # Add a space to trigger session suggestions
-                        chat_input.text = "/resume "
-                        chat_input.move_cursor((0, len(chat_input.text)))
-                else:
-                    self.command_controller.handle_slash_command(value)
-                    chat_input.text = ""
-
-            chat_input.suggestions_active = False
-            suggestion_view.set_suggestions([])
-            chat_input.focus()
+        Delegates to the ``SlashCommandMenu`` if visible.
+        """
+        try:
+            menu = self.app.query_one("#slash-menu", SlashCommandMenu)
+            if menu.is_visible:
+                cmd = menu.selected_command
+                if cmd:
+                    menu.hide()
+                    return cmd
+        except Exception:
+            pass
+        return None
