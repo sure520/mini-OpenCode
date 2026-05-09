@@ -165,7 +165,7 @@ class ConsoleApp(App[Any]):
         await self.command_controller.action_quit()
 
     async def action_stop_agent(self) -> None:
-        if self._current_worker and not self._current_worker.is_done:
+        if self._current_worker and not self._current_worker.is_finished:
             self.is_generating = False
             self.agent_controller._cancelled = True
             self._current_worker.cancel()

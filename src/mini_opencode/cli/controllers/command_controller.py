@@ -5,6 +5,7 @@ from textual.app import App
 
 from mini_opencode import project
 from mini_opencode.cli.components.toad import ToadConversation
+from mini_opencode.services.session_history import SessionHistoryReader
 
 from .agent_controller import AgentController
 
@@ -17,6 +18,7 @@ class CommandController:
 
     SLASH_COMMANDS = [
         "/clear",
+        "/new",
         "/resume",
         "/exit",
         "/quit",
@@ -28,6 +30,7 @@ class CommandController:
 
     COMMAND_DESCRIPTIONS: dict[str, str] = {
         "/clear": "Clear the current session",
+        "/new": "Start a new session",
         "/resume": "List or resume previous sessions",
         "/exit": "Exit the application",
         "/quit": "Exit the application",
@@ -53,6 +56,8 @@ class CommandController:
 
         if cmd == "/clear":
             self.app.run_worker(self.handle_clear_command())
+        elif cmd == "/new":
+            self.app.run_worker(self.handle_new_command())
         elif cmd == "/resume":
             self.handle_resume_command(args)
         elif cmd == "/exit" or cmd == "/quit":
@@ -78,27 +83,42 @@ class CommandController:
         if hasattr(self.app, "focus_input"):
             self.app.focus_input()
 
+    async def handle_new_command(self) -> None:
+        """Start a new session."""
+        await self.agent_controller.save_current_history()
+        self.agent_controller.clear_session()
+        self._conv().add_agent_response(
+            "New session started. How can I help you?"
+        )
+        if hasattr(self.app, "focus_input"):
+            self.app.focus_input()
+
     def handle_resume_command(self, args: list[str]) -> None:
-        """List sessions or resume a specific session."""
-        sessions = self.history_manager.list_sessions(project_root=project.root_dir)
+        """List sessions or resume a specific session.
+
+        Reads thread entries from the SqliteSaver checkpointer (not the
+        legacy HistoryManager JSON files).
+        """
+        reader = SessionHistoryReader(self.agent_controller._checkpointer)
+        entries = reader.list_threads()
         conv = self._conv()
 
         if not args:
             conv.add_shell_result("Available sessions:")
-            if not sessions:
+            if not entries:
                 conv.add_shell_result("  No sessions found.")
             else:
-                for i, s in enumerate(sessions):
+                for i, s in enumerate(entries):
                     conv.add_shell_result(
-                        f"  [{i}] {s['id']} - {s['preview']} ({s['timestamp']})"
+                        f"  [{i}] {s.thread_id} - {s.preview} ({s.created_at})"
                     )
                 conv.add_shell_result("Use /resume <index> to load a session.")
             return
 
         try:
             idx = int(args[0])
-            if 0 <= idx < len(sessions):
-                session_id = str(sessions[idx]["id"])
+            if 0 <= idx < len(entries):
+                session_id = str(entries[idx].thread_id)
                 self.app.run_worker(self.resume_session(session_id))
             else:
                 conv.add_shell_result(f"Invalid session index: {idx}")
@@ -107,13 +127,17 @@ class CommandController:
             self.app.run_worker(self.resume_session(session_id))
 
     async def resume_session(self, session_id: str) -> None:
-        """Resume a previous session."""
+        """Resume a previous session from the SqliteSaver checkpointer."""
         self.agent_controller.is_generating = True
         conv = self._conv()
         try:
             await self.agent_controller.save_current_history()
-            messages = self.history_manager.load_session(session_id)
-            await self.agent_controller.load_session(session_id, messages)  # type: ignore
+            reader = SessionHistoryReader(self.agent_controller._checkpointer)
+            messages = reader.get_messages(session_id)
+            if not messages:
+                conv.add_shell_result(f"Session {session_id} has no messages.")
+                return
+            await self.agent_controller.load_session(session_id, messages)
             conv.add_shell_result(f"Resumed session: {session_id}")
         except Exception as e:
             conv.add_shell_result(f"Error resuming session: {e}")

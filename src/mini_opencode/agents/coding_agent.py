@@ -3,9 +3,9 @@ from pathlib import Path
 from typing import Any
 
 from langchain.agents import create_agent
-from langchain.tools import BaseTool
 from langchain.agents.middleware import SummarizationMiddleware
-from langgraph.checkpoint.memory import MemorySaver
+from langchain.tools import BaseTool
+from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from mini_opencode import project
 from mini_opencode.agents.middleware import MemoryMiddleware
@@ -50,7 +50,7 @@ TOOL_MAP = {
 
 def create_coding_agent(
     plugin_tools: list[BaseTool] = [],
-    checkpointer: MemorySaver | None = None,
+    checkpointer: BaseCheckpointSaver | None = None,
     memory_service: MemoryService | None = None,
     tiered_memory: TieredMemoryManager | None = None,
     **kwargs: Any,

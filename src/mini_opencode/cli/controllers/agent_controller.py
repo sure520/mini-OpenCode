@@ -12,8 +12,10 @@ import asyncio
 import datetime
 import re
 import traceback
+from pathlib import Path
 from typing import Any
 
+import aiosqlite
 from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
@@ -21,7 +23,7 @@ from langchain_core.messages import (
     HumanMessage,
     ToolMessage,
 )
-from langgraph.checkpoint.memory import MemorySaver
+from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from textual.app import App
 
 from mini_opencode import project
@@ -69,7 +71,7 @@ class AgentController:
         self._mcp_tools: list[Any] = []
         self._terminal_tool_calls: list[str] = []
         self._file_modification_tool_calls: dict[str, str] = {}
-        self._checkpointer = MemorySaver()
+        self._checkpointer = None  # initialized in init_agent()
         self._session_id = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
         self.history_manager = HistoryManager()
         self._cancelled = False
@@ -120,6 +122,14 @@ class AgentController:
         """Initialize the agent, memory, sandbox, and workflow mode."""
         conv = self._conv()
         self._log.info("agent_initializing", session_id=self._session_id)
+
+        # --- Initialize checkpointer (SqliteSaver) ---
+        if self._checkpointer is None:
+            db_path = Path.home() / '.mini-opencode' / 'checkpoints.db'
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+            conn = await aiosqlite.connect(str(db_path))
+            self._checkpointer = AsyncSqliteSaver(conn)
+            self._log.info("checkpointer_initialized", db_path=str(db_path))
 
         # --- Load MCP tools ---
         try:
@@ -300,7 +310,7 @@ class AgentController:
             async for event_type, chunk in self._coding_agent.astream(
                 {"messages": [user_message]},
                 stream_mode=["messages", "updates"],
-                config={"recursion_limit": 150, "thread_id": "thread_1"},
+                config={"recursion_limit": 150, "thread_id": self._session_id},
             ):
                 if self._cancelled:
                     break
@@ -573,7 +583,6 @@ class AgentController:
             return f"Failed to persist model switch: {e}"
 
         try:
-            self._checkpointer = MemorySaver()
             self._coding_agent = create_coding_agent(
                 plugin_tools=self._mcp_tools,
                 checkpointer=self._checkpointer,
@@ -693,7 +702,7 @@ class AgentController:
         if not self._coding_agent:
             return
 
-        config = {"configurable": {"thread_id": "thread_1"}}
+        config = {"configurable": {"thread_id": self._session_id}}
         try:
             state = await self._coding_agent.aget_state(config)
             if state and hasattr(state, "values"):
@@ -803,15 +812,12 @@ class AgentController:
     # ==================== Session Management ====================
 
     def clear_session(self) -> None:
-        """Reset the agent session."""
+        """Reset the agent session.
+
+        Generates a new session_id (thread_id). The SqliteSaver checkpointer
+        is NOT recreated, so all historical threads remain in the database.
+        """
         self._log.info("session_cleared", old_session_id=self._session_id)
-        self._checkpointer = MemorySaver()
-        self._coding_agent = create_coding_agent(
-            plugin_tools=self._mcp_tools,
-            checkpointer=self._checkpointer,
-            memory_service=self._memory_service,
-            tiered_memory=self._tiered_memory,
-        )
         self._terminal_tool_calls = []
         self._file_modification_tool_calls = {}
         self._session_id = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
@@ -828,18 +834,16 @@ class AgentController:
         conv.clear_conversation()
 
     async def load_session(self, session_id: str, messages: list[AnyMessage]) -> None:
-        """Load a previous session."""
+        """Load a previous session.
+
+        Uses ``session_id`` as the LangGraph ``thread_id`` so the checkpointer
+        can resume from the persisted checkpoint.  The agent is NOT rebuilt
+        because the SqliteSaver connection is shared.
+        """
         self._log.info("session_loaded", session_id=session_id, message_count=len(messages))
-        self._checkpointer = MemorySaver()
-        self._coding_agent = create_coding_agent(
-            plugin_tools=self._mcp_tools,
-            checkpointer=self._checkpointer,
-            memory_service=self._memory_service,
-            tiered_memory=self._tiered_memory,
-        )
 
         if self._coding_agent:
-            config = {'configurable': {'thread_id': 'thread_1'}}
+            config = {'configurable': {'thread_id': session_id}}
             await self._coding_agent.aupdate_state(config, {'messages': messages})
 
         self._terminal_tool_calls = []
@@ -867,10 +871,15 @@ class AgentController:
                         conv.add_tool_call(tc["name"], tc["args"], tc.get("id"))
 
     async def cleanup_sandbox(self) -> None:
-        """Clean up sandbox resources."""
+        """Clean up sandbox resources and close checkpointer connection."""
         self._log.info("cleanup_started")
         if self._sandbox_manager:
             try:
                 await self._sandbox_manager.cleanup()
             except Exception as e:
                 self._log.warning("cleanup_failed", error=str(e))
+        if self._checkpointer and hasattr(self._checkpointer, 'conn'):
+            try:
+                await self._checkpointer.conn.close()
+            except Exception:
+                pass

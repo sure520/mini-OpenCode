@@ -109,7 +109,6 @@ class ToolCallBlock(Static):
 
     ToolCallBlock ToolCallHeader {
         color: $text-secondary;
-        pointer: pointer;
         width: auto;
         max-width: 1fr;
         margin: 0 1 0 0;

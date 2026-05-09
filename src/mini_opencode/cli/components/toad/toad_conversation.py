@@ -61,7 +61,7 @@ class ToadConversation(Vertical):
     ToadConversation ConversationWindow {
         layout: stream;
         margin: 0;
-        scrollbar-size-vertical: 2;
+        scrollbar-size-vertical: 1;
         padding: 0 1 0 1;
         height: 1fr;
         align: left bottom;

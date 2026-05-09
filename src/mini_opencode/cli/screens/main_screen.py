@@ -174,7 +174,7 @@ class MainScreen(Screen):
     def _on_stop_requested(self, event: ToadConversation.StopRequested) -> None:
         app = self.app
         worker = getattr(app, "_current_worker", None)
-        if worker and not worker.is_done:
+        if worker and not worker.is_finished:
             app.is_generating = False
             app.agent_controller._cancelled = True
             worker.cancel()
