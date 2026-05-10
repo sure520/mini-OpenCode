@@ -278,6 +278,7 @@ class AgentController:
             if not self._cancelled:
                 await self.save_current_history()
             conv = self._conv()
+            await conv.finalize_agent_response()
             conv.focus_prompt()
             self._log.info("agent_turn_completed", cancelled=self._cancelled)
 
@@ -321,16 +322,18 @@ class AgentController:
                     message_chunk, _ = chunk
                     if isinstance(message_chunk, AIMessageChunk):
                         streaming_ai_shown = True
+                        # Extract the *incremental* text from this chunk
+                        # (not the accumulated text).  MarkdownStream
+                        # expects token-by-token input.
+                        incremental_text = message_chunk.content or ""
                         if current_ai_message is None:
                             current_ai_message = message_chunk
-                            agent_block = conv.add_agent_response(
-                                current_ai_message.content or ""
-                            )
+                            conv.add_agent_response(incremental_text)
                         else:
                             current_ai_message += message_chunk
-                            conv.update_agent_response(
-                                current_ai_message.content or ""
-                            )
+                            # Send only the incremental chunk to MarkdownStream
+                            if incremental_text:
+                                await conv.stream_agent_chunk(incremental_text)
 
                 elif event_type == 'updates':
                     current_ai_message = None

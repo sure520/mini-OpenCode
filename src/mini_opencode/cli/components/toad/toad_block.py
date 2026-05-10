@@ -59,7 +59,16 @@ class UserInputBlock(Static):
 
 
 class AgentResponseBlock(Static):
-    """A block showing the AI agent's response with streaming Markdown."""
+    """A block showing the AI agent's response with streaming Markdown.
+
+    Streaming strategy (two paths):
+    1. **stream_chunk(chunk)** – async, called during streaming with the
+       *incremental* token text.  Uses ``MarkdownStream`` which only
+       re-parses the last Markdown block and buffers rapid updates.
+    2. **update_content(text)** – sync fallback for non-streaming updates
+       (e.g. loading history).  Replaces the entire document via
+       ``md.update()``.
+    """
 
     DEFAULT_CSS = """
     AgentResponseBlock {
@@ -74,18 +83,75 @@ class AgentResponseBlock(Static):
     def __init__(self, text: str = "", **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._text = text
+        self._stream: Markdown | None = None
+        self._is_streaming = False
 
     def compose(self) -> ComposeResult:
         yield Markdown(self._text or " ", id="response-markdown")
 
+    # ------------------------------------------------------------------
+    # Streaming path (incremental chunks via MarkdownStream)
+    # ------------------------------------------------------------------
+
+    async def stream_chunk(self, chunk: str) -> None:
+        """Append an *incremental* markdown chunk via MarkdownStream.
+
+        MarkdownStream is designed for token-by-token input: it only
+        re-parses the last block and buffers writes that arrive faster
+        than the widget can render.
+
+        Must be called from an async context (e.g. inside a Worker).
+        """
+        if not chunk:
+            return
+        self._text += chunk
+        try:
+            md = self.query_one("#response-markdown", Markdown)
+            if self._stream is None:
+                self._stream = Markdown.get_stream(md)
+                self._is_streaming = True
+            await self._stream.write(chunk)
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------
+    # Non-streaming fallback (full-text replace via md.update)
+    # ------------------------------------------------------------------
+
     def update_content(self, text: str) -> None:
-        """Update the Markdown content (used for streaming)."""
+        """Replace the full markdown content (non-streaming fallback).
+
+        Used when loading history or setting content that was not
+        streamed token-by-token.
+        """
         self._text = text
         try:
             md = self.query_one("#response-markdown", Markdown)
             md.update(text or " ")
         except Exception:
             pass
+
+    # ------------------------------------------------------------------
+    # Lifecycle
+    # ------------------------------------------------------------------
+
+    async def finalize_streaming(self) -> None:
+        """Stop the MarkdownStream after streaming completes."""
+        if self._stream is not None:
+            try:
+                await self._stream.stop()
+            except Exception:
+                pass
+            finally:
+                self._stream = None
+                self._is_streaming = False
+
+    def on_remove(self) -> None:
+        """Clean up stream when widget is removed."""
+        if self._stream is not None:
+            # Best-effort sync cleanup; stream will be GC'd anyway
+            self._stream = None
+            self._is_streaming = False
 
 
 # ---------------------------------------------------------------------------

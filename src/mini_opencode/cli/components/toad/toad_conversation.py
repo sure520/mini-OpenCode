@@ -35,9 +35,41 @@ class ConversationWindow(VerticalScroll):
 
     can_focus=False ensures key events always go to the prompt,
     never to this scroll container.
+
+    Monitors scroll_y changes to detect when the user scrolls
+    away from the bottom, which disables auto-scroll during
+    streaming.  When the user scrolls back near the bottom,
+    auto-scroll is re-enabled.
     """
 
     can_focus = False
+
+    def watch_scroll_y(self, old_value: float, new_value: float) -> None:
+        """Track scroll position to enable/disable auto-scroll during streaming.
+
+        Must call super() to preserve Textual's internal scroll handling
+        (scrollbar position update, scroll refresh, anchor check).
+        Only updates the auto-scroll flag for user-initiated scrolls,
+        not for programmatic scrolls (via scroll_end).
+        """
+        # Preserve Textual's internal scroll handling
+        super().watch_scroll_y(old_value, new_value)
+        # Only update flag for user-initiated scrolls
+        try:
+            parent = self.parent
+            if not isinstance(parent, ToadConversation):
+                return
+            if parent._programmatic_scroll:
+                # This scroll was triggered by our code, not the user
+                return
+            # Determine if we're near the bottom (within 5 lines)
+            if self.max_scroll_y <= 0:
+                near_bottom = True
+            else:
+                near_bottom = new_value >= self.max_scroll_y - 5
+            parent._auto_scroll_during_stream = near_bottom
+        except Exception:
+            pass
 
 
 class ToadConversation(Vertical):
@@ -87,6 +119,14 @@ class ToadConversation(Vertical):
         self._current_agent_block: AgentResponseBlock | None = None
         self._tool_call_blocks: dict[str, ToolCallBlock] = {}
         self._terminal_tool_ids: list[str] = []
+        # Auto-scroll flag: True = follow streaming output,
+        # False = user scrolled up and wants to read earlier content.
+        # Reset to True when a new generation starts.
+        self._auto_scroll_during_stream: bool = True
+        # Guard flag: True while a programmatic scroll is in progress,
+        # so watch_scroll_y doesn't update _auto_scroll_during_stream
+        # for our own scroll_end() calls.
+        self._programmatic_scroll: bool = False
 
     def compose(self) -> ComposeResult:
         yield Throbber(id="throbber")
@@ -114,6 +154,9 @@ class ToadConversation(Vertical):
 
     def watch_is_generating(self, generating: bool) -> None:
         """Propagate generating state to prompt and throbber."""
+        # Reset auto-scroll when a new generation starts
+        if generating:
+            self._auto_scroll_during_stream = True
         try:
             prompt = self.query_one("#toad-prompt", ToadPrompt)
             prompt.is_generating = generating
@@ -141,10 +184,35 @@ class ToadConversation(Vertical):
         self._mount_block(block)
         return block
 
+    async def stream_agent_chunk(self, chunk: str) -> None:
+        """Stream an incremental chunk to the current agent response block.
+
+        Uses MarkdownStream for flicker-free incremental rendering.
+        Auto-scrolls to bottom if the user hasn't scrolled up.
+        """
+        if self._current_agent_block:
+            await self._current_agent_block.stream_chunk(chunk)
+            # Auto-scroll to follow streaming output
+            if self._auto_scroll_during_stream:
+                self.call_after_refresh(self._scroll_to_end)
+
     def update_agent_response(self, text: str) -> None:
-        """Update the current agent response block with new text."""
+        """Replace the full text of the current agent response block.
+
+        Non-streaming fallback – uses md.update() internally.
+        """
         if self._current_agent_block:
             self._current_agent_block.update_content(text)
+            if self._auto_scroll_during_stream:
+                self.call_after_refresh(self._scroll_to_end)
+    
+    async def finalize_agent_response(self) -> None:
+        """Finalize the current agent response block after streaming completes.
+        
+        This cleans up the MarkdownStream and ensures the widget is stable.
+        """
+        if self._current_agent_block:
+            await self._current_agent_block.finalize_streaming()
 
     def add_tool_call(
         self,
@@ -187,6 +255,10 @@ class ToadConversation(Vertical):
             # Generic result
             result_block = ShellResultBlock(content)
             block.mount_result(result_block)
+
+        # Auto-scroll after adding tool result (if user is following)
+        if self._auto_scroll_during_stream:
+            self.call_after_refresh(self._scroll_to_end)
 
     def add_shell_result(self, text: str) -> None:
         """Append a standalone shell result block."""
@@ -232,9 +304,17 @@ class ToadConversation(Vertical):
             pass
 
     def _scroll_to_end(self) -> None:
-        """Scroll the conversation window to the bottom."""
+        """Scroll the conversation window to the bottom.
+
+        Uses _programmatic_scroll guard to prevent watch_scroll_y
+        from re-enabling _auto_scroll_during_stream after the user
+        has intentionally scrolled up.
+        """
         try:
             window = self.query_one("#conversation-window", ConversationWindow)
+            self._programmatic_scroll = True
             window.scroll_end(animate=False)
         except Exception:
             pass
+        finally:
+            self._programmatic_scroll = False
