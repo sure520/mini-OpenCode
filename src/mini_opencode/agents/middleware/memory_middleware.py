@@ -209,7 +209,71 @@ class MemoryMiddleware(AgentMiddleware):
                 )
                 logger.debug("memory_middleware.injected_context")
 
-        return await handler(request)
+        response = await handler(request)
+
+        # ---- Step 3: Convert invalid_tool_calls to tool_calls + error ToolMessage ----
+        # Mimics the normal ToolMessage lifecycle: error ToolMessages satisfy their
+        # corresponding tool_call entries, allowing the graph's model_to_tools edge
+        # to detect them as "artificial ToolMessages" and route back to the model node.
+        if response.result:
+            error_msgs, converted = self._convert_invalid_to_tool_calls(response.result)
+            if converted:
+                response = ModelResponse(
+                    result=list(response.result) + error_msgs,
+                    structured_response=response.structured_response,
+                )
+
+        return response
+
+    @staticmethod
+    def _convert_invalid_to_tool_calls(
+        results: list[Any],
+    ) -> tuple[list[ToolMessage], bool]:
+        """Convert ``invalid_tool_calls`` entries to valid ``tool_calls``
+        entries paired with error ``ToolMessage`` objects.
+
+        Returns ``(error_ToolMessages, has_converted)``.  The caller injects
+        the error ToolMessages into the ``ModelResponse.result`` so that the
+        graph's ``model_to_tools`` routing edge detects them as satisfied
+        "artificial" ToolMessages and loops back to the model node.
+        """
+        error_msgs: list[ToolMessage] = []
+        converted = False
+        for msg in results:
+            if not isinstance(msg, AIMessage):
+                continue
+            invalid_calls = getattr(msg, "invalid_tool_calls", None)
+            if not invalid_calls:
+                continue
+            for tc in list(invalid_calls):
+                name = tc.get("name", "unknown")
+                tc_id = tc.get("id", "")
+                err = tc.get("error") or "Invalid tool call arguments"
+                raw_args = str(tc.get("args", ""))
+                error_msgs.append(
+                    ToolMessage(
+                        content=(
+                            f"Error: tool call '{name}' failed — "
+                            f"{err}. Args: {raw_args}"
+                        ),
+                        tool_call_id=tc_id,
+                        name=name,
+                    )
+                )
+                # Move into tool_calls so the graph treats it as a
+                # satisfied (artificial) tool call and routes back to model.
+                msg.tool_calls.append(tc)
+                logger.warning(
+                    "memory_middleware.invalid_tool_call_converted",
+                    tool=name,
+                    error=str(err)[:200],
+                )
+            msg.invalid_tool_calls = []
+            # Mark converted ids so the TUI layer can display them differently
+            converted_ids = [tc.get("id") for tc in list(invalid_calls)]
+            msg.additional_kwargs["_converted_invalid_ids"] = converted_ids
+            converted = True
+        return error_msgs, converted
 
     def _get_state_memory_context(self, request: ModelRequest) -> str:
         """Extract memory_context from the request state safely.

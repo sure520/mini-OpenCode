@@ -5,11 +5,15 @@
 
 日志架构：
 - 控制台：仅 WARNING 及以上，不干扰 TUI
-- 通用文件日志：~/.mini-opencode/logs/app_{date}.log，JSON 格式
-- Agent 专属日志：~/.mini-opencode/logs/agent_{date}.log，记录 AI 代理详细行为
+- 项目级日志隔离：每个项目独立日志目录
+  ~/.mini-opencode/projects/{project_slug}/logs/
+    ├── app_{date}.log    — 通用文件日志，JSON 格式
+    └── agent_{date}.log  — Agent 专属日志，记录 AI 代理详细行为
+- 未配置项目时回退到 ~/.mini-opencode/logs/
 - 按日期自动分割，便于追溯和调试
 """
 
+import hashlib
 import json
 import logging
 import os
@@ -44,11 +48,34 @@ SUPPRESSED_LOGGERS = [
     "watchfiles.main",
 ]
 
-# 日志根目录
-LOG_DIR = Path.home() / ".mini-opencode" / "logs"
+# 全局日志根目录（未配置项目时的默认路径）
+LOG_BASE = Path.home() / ".mini-opencode"
+LOG_DIR = LOG_BASE / "logs"
+
+# 当前项目的日志目录（模块加载时用默认路径，项目确定后切换）
+_current_log_dir: Path = LOG_DIR
+_current_project_slug: str | None = None
 
 # Agent 日志器名称（用于 get_agent_logger）
 AGENT_LOGGER_NAME = "mini_opencode.agent"
+
+
+def _project_slug(project_root: Path) -> str:
+    """根据项目根路径生成唯一且可读的目录名。
+
+    格式: {hash8}_{dirname}
+    例如: a1b2c3d4_mini-OpenCode
+
+    Args:
+        project_root: 项目根目录的绝对路径
+
+    Returns:
+        适合用作目录名的项目标识字符串
+    """
+    resolved = str(project_root.resolve())
+    hash_part = hashlib.md5(resolved.encode()).hexdigest()[:8]
+    name_part = project_root.resolve().name
+    return f"{hash_part}_{name_part}"
 
 
 def _suppress_third_party_logging() -> None:
@@ -107,10 +134,10 @@ structlog.configure(
 
 
 def _today_log_filename(prefix: str) -> Path:
-    """生成按日期命名的日志文件路径。"""
-    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    """生成按日期命名的日志文件路径（使用当前项目日志目录）。"""
+    _current_log_dir.mkdir(parents=True, exist_ok=True)
     date_str = datetime.now().strftime("%Y-%m-%d")
-    return LOG_DIR / f"{prefix}_{date_str}.log"
+    return _current_log_dir / f"{prefix}_{date_str}.log"
 
 
 def _create_file_handler(
@@ -202,7 +229,7 @@ def get_logger(name: str):
 def get_agent_logger():
     """获取 Agent 专属日志记录器。
 
-    返回的 logger 写入 ~/.mini-opencode/logs/agent_{date}.log，
+    返回的 logger 写入项目专属日志目录下的 agent_{date}.log，
     专用于记录 AI 代理行为（启动/停止、工具调用、消息处理、错误）。
 
     Returns:
@@ -217,3 +244,52 @@ def get_agent_logger():
 def _current_session_id() -> str:
     """生成当前会话 ID（进程启动时间）。"""
     return datetime.now().strftime("%Y%m%d_%H%M%S")
+
+
+def configure_project_log_dir(project_root: str | Path) -> None:
+    """配置项目专属日志目录，替换根日志器和 Agent 日志器的文件处理器。
+
+    调用后，app 和 agent 日志将写入项目专属目录：
+    ~/.mini-opencode/projects/{project_slug}/logs/
+
+    未调用时回退到默认全局目录 ~/.mini-opencode/logs/。
+
+    Args:
+        project_root: 项目根目录路径
+    """
+    global _current_log_dir, _current_project_slug
+
+    root_path = Path(project_root).resolve()
+    slug = _project_slug(root_path)
+
+    # 如果项目 slug 没变，无需重复配置
+    if _current_project_slug == slug:
+        return
+
+    _current_project_slug = slug
+    _current_log_dir = LOG_BASE / "projects" / slug / "logs"
+
+    # --- 替换 root_logger 的文件处理器 ---
+    _replace_file_handlers(root_logger, "app")
+
+    # --- 替换 agent_logger 的文件处理器 ---
+    _replace_file_handlers(agent_logger, "agent")
+
+
+def _replace_file_handlers(target_logger: logging.Logger, prefix: str) -> None:
+    """移除旧的文件处理器并添加新的项目专属文件处理器。
+
+    Args:
+        target_logger: 目标日志记录器
+        prefix: 日志文件前缀（"app" 或 "agent"）
+    """
+    # 移除现有的 FileHandler（保留非文件 handler，如控制台）
+    for handler in target_logger.handlers[:]:
+        if isinstance(handler, logging.FileHandler):
+            target_logger.removeHandler(handler)
+
+    # 添加新的项目专属文件处理器
+    try:
+        target_logger.addHandler(_create_file_handler(prefix, json_format=True))
+    except Exception:
+        pass

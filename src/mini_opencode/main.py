@@ -4,7 +4,7 @@ Main entry point for the mini-OpenCode application.
 
 # 必须最先导入logging_config，抑制第三方库的HTTP日志输出
 # 这些日志会破坏TUI界面的渲染
-from .logging_config import get_logger  # noqa: F401, I001
+from .logging_config import configure_project_log_dir, get_logger  # noqa: F401, I001
 
 import argparse
 import sys
@@ -119,6 +119,9 @@ def main() -> None:
     except (FileNotFoundError, NotADirectoryError) as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
+
+    # 配置项目专属日志目录（隔离不同项目的日志）
+    configure_project_log_dir(project.root_dir)
 
     app = ConsoleApp()
     app.run()

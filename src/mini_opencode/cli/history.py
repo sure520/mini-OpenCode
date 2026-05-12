@@ -1,4 +1,5 @@
 import datetime
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,12 +12,26 @@ from langchain_core.messages import (
 )
 
 
+def _project_slug(project_root: Path) -> str:
+    """根据项目根路径生成唯一且可读的目录名。
+
+    格式: {hash8}_{dirname}
+    例如: a1b2c3d4_mini-OpenCode
+    """
+    resolved = str(project_root.resolve())
+    hash_part = hashlib.md5(resolved.encode()).hexdigest()[:8]
+    name_part = project_root.resolve().name
+    return f"{hash_part}_{name_part}"
+
+
 class HistoryManager:
     def __init__(self, history_dir: str | Path | None = None):
         if history_dir is None:
             # Default to ~/.mini-opencode/history
-            self.history_dir = Path.home() / ".mini-opencode" / "history"
+            self._default_history_dir = Path.home() / ".mini-opencode" / "history"
+            self.history_dir = self._default_history_dir
         else:
+            self._default_history_dir = Path(history_dir)
             self.history_dir = Path(history_dir)
 
         try:
@@ -25,6 +40,25 @@ class HistoryManager:
             # Fallback to local directory if home is not writable
             self.history_dir = Path(".history")
             self.history_dir.mkdir(parents=True, exist_ok=True)
+
+    def configure_project_dir(self, project_root: str | Path) -> None:
+        """切换 History 目录到项目专属路径。
+
+        调用后，会话历史文件将写入：
+        ~/.mini-opencode/projects/{project_slug}/history/
+
+        Args:
+            project_root: 项目根目录路径
+        """
+        root_path = Path(project_root).resolve()
+        slug = _project_slug(root_path)
+        self.history_dir = (
+            Path.home() / ".mini-opencode" / "projects" / slug / "history"
+        )
+        try:
+            self.history_dir.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            pass  # 保持当前目录不变
 
     def save_session(
         self,

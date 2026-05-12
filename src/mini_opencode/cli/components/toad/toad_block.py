@@ -289,6 +289,65 @@ class ToolCallHeader(Static):
 
 
 # ---------------------------------------------------------------------------
+# InvalidToolCallBlock
+# ---------------------------------------------------------------------------
+
+
+class InvalidToolCallBlock(Static):
+    """Error block for tool calls that failed JSON parsing / schema validation.
+
+    Unlike ``ToolCallBlock``, this is NOT collapsible and uses error styling
+    to immediately draw the user's attention to the failure.
+    """
+
+    DEFAULT_CSS = """
+    InvalidToolCallBlock {
+        border-left: blank $error;
+        background: $error 15%;
+        padding: 1 1 1 0;
+        margin: 1 1 1 1;
+        height: auto;
+    }
+
+    InvalidToolCallBlock .invalid-tool-name {
+        color: $text-error;
+        text-style: bold;
+    }
+
+    InvalidToolCallBlock .invalid-tool-detail {
+        color: $text-muted;
+        margin-left: 2;
+    }
+    """
+
+    def __init__(
+        self,
+        tool_name: str,
+        raw_args: str,
+        error: str | None = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(**kwargs)
+        self._tool_name = tool_name
+        self._raw_args = raw_args[:200]  # Truncate for display
+        self._error = error or "Invalid tool call arguments"
+
+    def compose(self) -> ComposeResult:
+        yield Static(
+            f"Tool call failed: {self._tool_name}",
+            classes="invalid-tool-name",
+        )
+        yield Static(
+            f"Args: {self._raw_args}",
+            classes="invalid-tool-detail",
+        )
+        yield Static(
+            f"Error: {self._error}",
+            classes="invalid-tool-detail",
+        )
+
+
+# ---------------------------------------------------------------------------
 # ShellResultBlock
 # ---------------------------------------------------------------------------
 

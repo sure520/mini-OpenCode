@@ -22,6 +22,7 @@ from .toad_block import (
     AgentResponseBlock,
     DiffBlock,
     FileContentBlock,
+    InvalidToolCallBlock,
     ShellResultBlock,
     ToolCallBlock,
     UserInputBlock,
@@ -259,6 +260,16 @@ class ToadConversation(Vertical):
         # Auto-scroll after adding tool result (if user is following)
         if self._auto_scroll_during_stream:
             self.call_after_refresh(self._scroll_to_end)
+
+    def add_invalid_tool_call(
+        self,
+        tool_name: str,
+        raw_args: str,
+        error: str | None = None,
+    ) -> None:
+        """Append an invalid tool call error block."""
+        block = InvalidToolCallBlock(tool_name, raw_args, error)
+        self._mount_block(block)
 
     def add_shell_result(self, text: str) -> None:
         """Append a standalone shell result block."""

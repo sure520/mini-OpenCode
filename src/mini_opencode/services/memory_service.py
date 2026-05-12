@@ -171,7 +171,7 @@ class MemoryService:
                 None,
                 lambda: mem.search(
                     query=query,
-                    filters={'user_id': self._user_id},
+                    user_id=self._user_id,
                     limit=limit,
                 ),
             )

@@ -74,6 +74,8 @@ class AgentController:
         self._checkpointer = None  # initialized in init_agent()
         self._session_id = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
         self.history_manager = HistoryManager()
+        # 将 History 目录切换到项目专属路径
+        self.history_manager.configure_project_dir(project.root_dir)
         self._cancelled = False
         self._mcp_manager = get_mcp_manager()
         self._config_watch_enabled = False
@@ -244,14 +246,13 @@ class AgentController:
         self._cancelled = False
         self._current_user_message = user_message
         self._current_ai_message = None
-        self.is_generating = True
 
         content_preview = str(user_message.content)[:200] if user_message.content else "(empty)"
         self._log.info("user_input_received", mode=self._mode, content_preview=content_preview)
 
-        await asyncio.sleep(0)
-
         try:
+            await asyncio.sleep(0)
+            self.is_generating = True
             if self._mode == "workflow" and self._workflow_runner:
                 await self._handle_workflow_input(user_message)
             elif self._mode == "subagents":
@@ -311,7 +312,7 @@ class AgentController:
             async for event_type, chunk in self._coding_agent.astream(
                 {"messages": [user_message]},
                 stream_mode=["messages", "updates"],
-                config={"recursion_limit": 150, "thread_id": self._session_id},
+                config={"recursion_limit": 200, "thread_id": self._session_id},
             ):
                 if self._cancelled:
                     break
@@ -373,10 +374,34 @@ class AgentController:
                                         content_length=len(message.content),
                                         streamed=True,
                                     )
-                                # Always process tool-calls – they are
+                                # Process tool-calls – they are
                                 # NOT included in AIMessageChunk stream.
                                 if message.tool_calls:
-                                    self._process_tool_call_message(message)
+                                    # Converted invalid calls (from middleware)
+                                    # are displayed as error blocks, not as
+                                    # normal ToolCallBlocks.
+                                    converted_ids: list[str] = (
+                                        message.additional_kwargs.get(
+                                            "_converted_invalid_ids", []
+                                        )
+                                    )  # type: ignore[assignment]
+                                    if converted_ids:
+                                        self._process_invalid_tool_calls(
+                                            converted_ids, message, conv
+                                        )
+                                        # Exclude converted ids from normal
+                                        # ToolCallBlock processing.
+                                        valid_ids = set(converted_ids)
+                                        saved_tc = message.tool_calls
+                                        message.tool_calls = [
+                                            tc for tc in saved_tc
+                                            if tc.get("id") not in valid_ids
+                                        ]
+                                        if message.tool_calls:
+                                            self._process_tool_call_message(message)
+                                        message.tool_calls = saved_tc
+                                    else:
+                                        self._process_tool_call_message(message)
                             elif isinstance(message, ToolMessage):
                                 self._process_tool_message(message)
 
@@ -646,6 +671,34 @@ class AgentController:
             # Update plan view for todo_write
             if tool_name == "todo_write" and plan_view:
                 plan_view.update_from_todos(tool_args.get("todos", []))
+
+    def _process_invalid_tool_calls(
+        self,
+        converted_ids: list[str],
+        message: AIMessage,
+        conv: ToadConversation,
+    ) -> None:
+        """Display error blocks for invalid tool calls the middleware converted.
+
+        The middleware moved entries from ``invalid_tool_calls`` into
+        ``tool_calls`` and marked their ids in ``additional_kwargs``.
+        We show them as distinct ``InvalidToolCallBlock`` widgets.
+        """
+        if self._cancelled:
+            return
+        converted_set = set(converted_ids)
+        for tc in message.tool_calls:
+            if tc.get("id") not in converted_set:
+                continue
+            tool_name = tc.get("name", "unknown")
+            raw_args = str(tc.get("args", ""))
+            err = tc.get("error") or "Invalid tool call arguments"
+            conv.add_invalid_tool_call(tool_name, raw_args, err)
+            self._log.info(
+                "invalid_tool_call_displayed",
+                tool=tool_name,
+                args_preview=raw_args[:200],
+            )
 
     def _process_tool_message(self, message: ToolMessage) -> None:
         """Handle tool results - attach to ToolCallBlock."""

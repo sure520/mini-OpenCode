@@ -472,7 +472,7 @@ class TieredMemoryManager:
 
             raw_results = await loop.run_in_executor(
                 None,
-                lambda: mem.search(query=query, filters={'user_id': self.user_id}, limit=limit * 2),  # Get more for re-ranking
+                lambda: mem.search(query=query, user_id=self.user_id, limit=limit * 2),  # Get more for re-ranking
             )
 
             memories = raw_results.get("results", []) if isinstance(raw_results, dict) else []
