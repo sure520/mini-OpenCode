@@ -104,8 +104,14 @@ class TerminalView(VerticalScroll):
         """Forward focused key presses to the shared shell."""
         if self._shell is None:
             return
-        # Don't intercept the global hotkeys (Ctrl+C/G/F1).
-        if event.key in ("ctrl+c", "ctrl+g", "f1"):
+        # Don't intercept the global hotkeys (Ctrl+G/F1).
+        if event.key in ("ctrl+g", "f1"):
+            return
+        # Ctrl+C: copy selected text to clipboard.
+        if event.key == "ctrl+c":
+            if self._selected_items:
+                self._copy_selection()
+            event.stop()
             return
         # Map Textual key names to raw characters/control codes.
         char = self._key_to_chars(event)
@@ -171,6 +177,18 @@ class TerminalView(VerticalScroll):
                 if isinstance(child, Static):
                     child.add_class("selected")
                     self._selected_items.append(child)
+
+    def _copy_selection(self) -> None:
+        """Copy selected text to clipboard."""
+        if not self._selected_items:
+            return
+        text = "\n".join(
+            item.renderable
+            for item in self._selected_items
+            if hasattr(item, "renderable")
+        )
+        if text:
+            self.app.copy_to_clipboard(text)
 
     def _get_item_index_at_y(self, y: float) -> int:
         """Get the item index at a given y coordinate, accounting for scrolling"""

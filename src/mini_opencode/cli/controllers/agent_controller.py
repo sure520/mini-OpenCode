@@ -13,7 +13,7 @@ import datetime
 import re
 import traceback
 from pathlib import Path
-from typing import Any
+from typing import Any, AsyncIterator
 
 import aiosqlite
 from langchain_core.messages import (
@@ -28,14 +28,17 @@ from textual.app import App
 
 from mini_opencode import project
 from mini_opencode.agents import create_coding_agent
+from mini_opencode.agents.middleware.message_validation import fix_incomplete_tool_calls
 from mini_opencode.agents.state import MultiAgentState
 from mini_opencode.agents.subagents_workflow import SubagentsWorkflowRunner
 from mini_opencode.agents.types import CoordinationState, TaskStatus
 from mini_opencode.agents.workflow import CodingWorkflowRunner, compile_coding_workflow
 from mini_opencode.cli.components.toad import (
     PlanView,
+    QuestionCard,
     ToadConversation,
 )
+from mini_opencode.cli.components.workflow import WorkflowView
 from mini_opencode.cli.components.toad.toad_block import (
     AgentResponseBlock,
     ToolCallBlock,
@@ -208,7 +211,8 @@ class AgentController:
             if self._mode == "subagents":
                 try:
                     self._subagents_runner = SubagentsWorkflowRunner(
-                        max_iterations=max_iter
+                        max_iterations=max_iter,
+                        checkpointer=self._checkpointer,
                     )
                 except Exception:
                     self._mode = "single"
@@ -246,6 +250,10 @@ class AgentController:
         self._cancelled = False
         self._current_user_message = user_message
         self._current_ai_message = None
+
+        # Sanitize checkpoint: fix any incomplete tool_call sequences
+        # left over from a previous cancelled session.
+        await self._sanitize_checkpoint()
 
         content_preview = str(user_message.content)[:200] if user_message.content else "(empty)"
         self._log.info("user_input_received", mode=self._mode, content_preview=content_preview)
@@ -501,7 +509,18 @@ class AgentController:
             )
 
     async def _handle_subagents_input(self, user_message: HumanMessage) -> None:
-        """Handle input in subagents mode (Supervisor-Worker)."""
+        """Handle input in subagents mode (Supervisor-Worker) with HITL support.
+
+        Uses streaming execution to provide real-time progress updates
+        to the TUI.  When the supervisor encounters a ``GraphInterrupt``
+        (from the ``question_handler`` node), the flow is:
+
+        1. Stream normal updates until interrupt is detected
+        2. Render a ``QuestionCard`` in the TUI
+        3. Wait for the user to answer (via ``QuestionCard.Answered``)
+        4. Resume the workflow with ``Command(resume=answer)``
+        5. Continue streaming (supports multi-round questions)
+        """
         conv = self._conv()
 
         if self._subagents_runner is None:
@@ -509,7 +528,8 @@ class AgentController:
             max_iter = max_iter if isinstance(max_iter, int) else 3
             try:
                 self._subagents_runner = SubagentsWorkflowRunner(
-                    max_iterations=max_iter
+                    max_iterations=max_iter,
+                    checkpointer=self._checkpointer,
                 )
             except Exception as e:
                 conv.add_agent_response(f"Subagents runner init failed: {e}")
@@ -530,13 +550,78 @@ class AgentController:
 
         conv.add_shell_result("$ Subagents started (Supervisor-Worker)")
 
+        final_state: dict[str, Any] | None = None
+        thread_id = self._session_id
+        stream_config = {
+            "configurable": {"thread_id": thread_id},
+            "recursion_limit": 75,
+        }
+
+        # Use a loop-based approach so that any number of HITL
+        # interrupts can be handled (not just 2 levels).
+        #
+        # Each iteration picks the appropriate async generator:
+        #   - First iteration: stream_run()
+        #   - Subsequent iterations: resume_run(answer)
+        #
+        # When an interrupt is encountered, we render a QuestionCard,
+        #   wait for the user's answer, then start a new resume_run()
+        #   iteration in the next loop cycle.
+        current_stream: AsyncIterator[dict[str, Any]] | None = None
+        resume_answer: str | None = None
+
         try:
-            final_state = await self._subagents_runner.run(
-                user_request=str(user_message.content),
-                user_id=memory_user_id,
-                memory_context=memory_context,
-                config={"recursion_limit": 75},
-            )
+            while True:
+                if self._cancelled:
+                    break
+
+                # Pick the appropriate stream for this iteration
+                if current_stream is None:
+                    # Phase 1: initial stream
+                    current_stream = self._subagents_runner.stream_run(
+                        user_request=str(user_message.content),
+                        user_id=memory_user_id,
+                        memory_context=memory_context,
+                        config=stream_config,
+                    )
+                else:
+                    # Phase 2+: resume with user answer
+                    current_stream = self._subagents_runner.resume_run(
+                        thread_id=thread_id,
+                        user_answer=resume_answer,
+                    )
+                    resume_answer = None
+
+                # Iterate over the current stream
+                hit_interrupt = False
+                async for chunk in current_stream:
+                    if self._cancelled:
+                        break
+
+                    if isinstance(chunk, dict) and "__interrupt__" in chunk:
+                        # HITL interrupt → render QuestionCard
+                        answer = await self._handle_hitl_interrupt(chunk, conv)
+                        if self._cancelled or answer is None:
+                            break
+
+                        # Prepare next iteration: resume with the answer
+                        resume_answer = answer
+                        hit_interrupt = True
+                        break  # Exit inner loop; outer loop continues
+
+                    final_state = self._process_stream_chunk(chunk, conv)
+
+                if self._cancelled:
+                    break
+
+                # If we hit an interrupt, continue the outer loop
+                # to start a resume_run() with the answer.
+                if hit_interrupt:
+                    continue
+
+                # Stream finished normally → exit outer loop
+                break
+
         except asyncio.CancelledError:
             self._cancelled = True
             conv.add_shell_result("$ [Subagents cancelled]")
@@ -548,8 +633,180 @@ class AgentController:
         if self._cancelled:
             return
 
-        result_text = self._subagents_runner.get_result(final_state)
-        conv.add_agent_response(result_text)
+        # Extract and display final result
+        if final_state and not self._cancelled:
+            result_text = self._subagents_runner.get_result(final_state)
+            conv.add_agent_response(result_text)
+        elif not self._cancelled:
+            conv.add_agent_response(
+                "Subagents completed but no final response was generated."
+            )
+
+    def _process_stream_chunk(
+        self,
+        chunk: dict[str, Any],
+        conv: ToadConversation,
+    ) -> dict[str, Any] | None:
+        """Process a single streaming chunk and return node_output."""
+        for node_name, node_output in chunk.items():
+            if node_output is None:
+                continue
+
+            # Skip interrupt metadata – its value is a tuple of
+            # Interrupt objects, not a dict, so .get() would fail.
+            # Interrupts are handled separately by _handle_hitl_interrupt.
+            if node_name == "__interrupt__":
+                continue
+
+            # Guard: node_output must be a dict for .get() calls.
+            # LangGraph astream(stream_mode="updates") normally yields
+            # dicts, but edge cases (e.g. interrupt tuples that slip
+            # through) would cause AttributeError on .get().
+            if not isinstance(node_output, dict):
+                continue
+
+            # 1. Terminal progress display
+            if node_name == "supervisor":
+                messages = node_output.get("messages", [])
+                for msg in messages:
+                    if isinstance(msg, AIMessage) and msg.tool_calls:
+                        for tc in msg.tool_calls:
+                            subagent_name = tc["name"]
+                            conv.add_shell_result(
+                                f"  [supervisor] calling: {subagent_name}"
+                            )
+            elif node_name == "tools":
+                conv.add_shell_result("  [tools] subagent completed")
+            elif node_name == "question_handler":
+                # question_handler only emits when it injects user answer
+                messages = node_output.get("messages", [])
+                if messages:
+                    conv.add_shell_result("  [question_handler] user answer injected")
+
+            # 2. Update PlanView sidebar
+            subtasks = node_output.get("subtasks", [])
+            if subtasks:
+                self._update_plan_from_subtasks(subtasks)
+
+            # 3. Update WorkflowView
+            iteration = node_output.get("iteration_count", 0)
+            wf_view = self._try_get_workflow_view()
+            if wf_view:
+                subtask_dicts = []
+                for t in (subtasks or []):
+                    subtask_dicts.append(
+                        t.to_dict() if hasattr(t, 'to_dict') else t
+                    )
+                wf_view.update_status(
+                    phase=node_name,
+                    subtasks=subtask_dicts,
+                    iteration=iteration,
+                )
+
+            return node_output
+
+        return None
+
+    async def _handle_hitl_interrupt(
+        self,
+        chunk: dict[str, Any],
+        conv: ToadConversation,
+    ) -> str | None:
+        """Handle a HITL interrupt by rendering a QuestionCard and waiting.
+
+        Args:
+            chunk: The interrupt chunk containing ``__interrupt__`` key.
+            conv: The ToadConversation widget.
+
+        Returns:
+            The user's answer string, or None if cancelled/timeout.
+        """
+        interrupts = chunk.get("__interrupt__", [])
+        if not interrupts:
+            return None
+
+        # Extract the question payload from the first interrupt
+        interrupt_value = interrupts[0].value if interrupts else None
+        if interrupt_value is None:
+            return None
+
+        # The interrupt_value is the payload dict from question_handler
+        question_text = interrupt_value.get("question", "Please clarify your request")
+        options_list = interrupt_value.get("options", [])
+
+        self._log.info(
+            "hitl_interrupt_rendering",
+            question=question_text,
+            options_count=len(options_list),
+        )
+
+        # Render the QuestionCard in the TUI
+        card = conv.add_question_card(question_text, options_list)
+
+        # Disable the prompt input and focus the card so that
+        # keyboard bindings (1-9, up/down, enter, escape) go to
+        # the QuestionCard instead of the chat input.
+        try:
+            prompt = conv.query_one("#toad-prompt")
+            prompt.set_hitl_mode(True)  # type: ignore[union-attr]
+        except Exception:
+            pass
+
+        card.focus()
+
+        # Wait for the user to answer
+        answer = await self._wait_for_question_answer(card)
+
+        # Re-enable the prompt input and restore focus
+        try:
+            prompt = conv.query_one("#toad-prompt")
+            prompt.set_hitl_mode(False)  # type: ignore[union-attr]
+        except Exception:
+            pass
+
+        self._log.info(
+            "hitl_answer_received",
+            answer_preview=str(answer)[:200] if answer else "(none/cancelled)",
+        )
+
+        return answer
+
+    async def _wait_for_question_answer(self, card: QuestionCard) -> str | None:
+        """Wait for the user to answer a QuestionCard.
+
+        Uses the card's internal ``answer_future`` which resolves when
+        the user confirms or cancels.  Periodically checks for
+        cancellation during the wait.
+
+        Args:
+            card: The QuestionCard widget to wait on.
+
+        Returns:
+            The user's answer string, or None if cancelled.
+        """
+        try:
+            # Wait with periodic cancellation checks
+            while not card.answer_future.done():
+                if self._cancelled:
+                    return None
+                try:
+                    result = await asyncio.wait_for(
+                        asyncio.shield(card.answer_future),
+                        timeout=0.5,
+                    )
+                    return result
+                except asyncio.TimeoutError:
+                    continue
+                except asyncio.CancelledError:
+                    self._cancelled = True
+                    return None
+
+            return card.answer_future.result()
+        finally:
+            # No explicit cleanup needed - the future is internal
+            # to the card widget which will be removed from the
+            # DOM when the conversation continues.
+            pass
 
     # ==================== Mode Management ====================
 
@@ -589,7 +846,10 @@ class AgentController:
             if mode == "workflow" and self._workflow_runner is None:
                 self._workflow_runner = CodingWorkflowRunner(max_iterations=max_iter)
             elif mode == "subagents" and self._subagents_runner is None:
-                self._subagents_runner = SubagentsWorkflowRunner(max_iterations=max_iter)
+                self._subagents_runner = SubagentsWorkflowRunner(
+                    max_iterations=max_iter,
+                    checkpointer=self._checkpointer,
+                )
         except Exception as e:
             return f"Failed to initialize {mode} runner: {e}"
 
@@ -624,7 +884,10 @@ class AgentController:
             if self._mode == "workflow":
                 self._workflow_runner = CodingWorkflowRunner(max_iterations=max_iter)
             elif self._mode == "subagents":
-                self._subagents_runner = SubagentsWorkflowRunner(max_iterations=max_iter)
+                self._subagents_runner = SubagentsWorkflowRunner(
+                    max_iterations=max_iter,
+                    checkpointer=self._checkpointer,
+                )
         except Exception as e:
             return f"Model activated in config but agent rebuild failed: {e}"
 
@@ -724,6 +987,13 @@ class AgentController:
                 self._terminal_tool_calls.remove(tool_call_id)
             if tool_call_id in self._file_modification_tool_calls:
                 del self._file_modification_tool_calls[tool_call_id]
+
+    def _try_get_workflow_view(self) -> WorkflowView | None:
+        """Safely get the WorkflowView widget."""
+        try:
+            return self.app.query_one(WorkflowView)
+        except Exception:
+            return None
 
     def _try_get_plan_view(self) -> PlanView | None:
         """Safely get the PlanView widget."""
@@ -925,6 +1195,54 @@ class AgentController:
                 if msg.tool_calls:
                     for tc in msg.tool_calls:
                         conv.add_tool_call(tc["name"], tc["args"], tc.get("id"))
+
+    # ==================== Checkpoint Sanitization ====================
+
+    async def _sanitize_checkpoint(self) -> None:
+        """Fix incomplete tool_call sequences in the checkpoint.
+
+        When a conversation is cancelled mid-execution (after the LLM made
+        tool_calls but before tool results were received), the checkpoint
+        may contain AIMessages with ``tool_calls`` but no corresponding
+        ``ToolMessage`` responses.  This causes a 400 error from the LLM
+        API on the next turn because the API requires every ``tool_call_id``
+        to have a matching ``ToolMessage``.
+
+        This method scans the checkpoint state for incomplete sequences
+        and clears the ``tool_calls`` on the offending AIMessages, matching
+        the approach used by ``MemoryMiddleware._validate_and_fix_messages``.
+        """
+        config = {"configurable": {"thread_id": self._session_id}}
+
+        try:
+            # Try the appropriate graph based on the current mode
+            graph = None
+            if self._mode == "subagents" and self._subagents_runner:
+                graph = self._subagents_runner.workflow
+            elif self._coding_agent:
+                graph = self._coding_agent
+
+            if graph is None:
+                return
+
+            state = await graph.aget_state(config)
+            if not state or not hasattr(state, "values"):
+                return
+
+            messages = state.values.get("messages", [])
+            if not messages:
+                return
+
+            fixed_messages = fix_incomplete_tool_calls(messages)
+            if fixed_messages is not messages:
+                await graph.aupdate_state(config, {"messages": fixed_messages})
+                self._log.info(
+                    "checkpoint_sanitized",
+                    mode=self._mode,
+                    session_id=self._session_id,
+                )
+        except Exception as e:
+            self._log.warning("checkpoint_sanitization_failed", error=str(e))
 
     async def cleanup_sandbox(self) -> None:
         """Clean up sandbox resources and close checkpointer connection."""

@@ -151,6 +151,25 @@ class ToadPrompt(Vertical):
         except Exception:
             pass
 
+    def set_hitl_mode(self, active: bool) -> None:
+        """Enable or disable HITL (human-in-the-loop) question mode.
+
+        When active, the prompt input is disabled so the user
+        interacts with the QuestionCard instead of the chat input.
+        When deactivated, the prompt is re-enabled and focused.
+
+        Args:
+            active: True to enter HITL mode, False to leave it.
+        """
+        try:
+            self._text_area.disabled = active
+            self._send_button.disabled = active
+            if not active:
+                # Restore prompt focus after HITL interaction
+                self._text_area.focus()
+        except Exception:
+            pass
+
     def _update_button_state(self) -> None:
         try:
             btn = self._send_button

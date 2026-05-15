@@ -27,6 +27,21 @@ class WorkflowView(Static):
         """Display initial empty state."""
         self.update("(No active workflow)")
 
+    # Mapping of internal node names to human-readable labels
+    PHASE_LABELS: dict[str, str] = {
+        # Subagents workflow nodes
+        "supervisor": "SUPERVISING",
+        "tools": "EXECUTING",
+        "question_handler": "WAITING_FOR_USER",
+        # DAG workflow nodes
+        "planner": "PLANNING",
+        "explore": "EXPLORING",
+        "coder": "CODING",
+        "tester": "TESTING",
+        "fixer": "FIXING",
+        "aggregator": "COMPLETED",
+    }
+
     def update_status(
         self,
         phase: str,
@@ -37,7 +52,8 @@ class WorkflowView(Static):
         """Update the workflow status display.
 
         Args:
-            phase: Current workflow phase (e.g. "executing", "completed").
+            phase: Current workflow phase or node name (e.g. "supervisor",
+                   "tools", "planning", "executing", "completed").
             subtasks: List of subtask dicts with keys: task_id, task_type,
                       description, status.
             iteration: Current fix iteration number.
@@ -45,8 +61,8 @@ class WorkflowView(Static):
         """
         lines: list[str] = []
 
-        # Phase header
-        phase_display = phase.upper() if phase else "UNKNOWN"
+        # Phase header — map internal node names to readable labels
+        phase_display = self.PHASE_LABELS.get(phase, phase.upper())
         iter_info = f"  (iteration {iteration}/{max_iterations})" if iteration > 0 else ""
         lines.append(f"Workflow: {phase_display}{iter_info}")
         lines.append("\u2500" * 36)

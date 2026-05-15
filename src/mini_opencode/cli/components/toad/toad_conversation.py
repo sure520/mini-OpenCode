@@ -23,6 +23,7 @@ from .toad_block import (
     DiffBlock,
     FileContentBlock,
     InvalidToolCallBlock,
+    QuestionCard,
     ShellResultBlock,
     ToolCallBlock,
     UserInputBlock,
@@ -84,6 +85,7 @@ class ToadConversation(Vertical):
     - add_tool_result(tool_call_id, content)
     - add_shell_result(text)
     - add_diff(path, before, after)
+    - add_question_card(question, options) -> QuestionCard
     """
 
     DEFAULT_CSS = """
@@ -280,6 +282,32 @@ class ToadConversation(Vertical):
         """Append a standalone diff block."""
         block = DiffBlock(path, before, after)
         self._mount_block(block)
+
+    def add_question_card(
+        self,
+        question: str,
+        options: list[str] | None = None,
+    ) -> QuestionCard:
+        """Append an interactive HITL question card.
+
+        The card presents a numbered option list and a custom-input
+        row.  When the user confirms an answer, the card posts a
+        ``QuestionCard.Answered`` message that the controller
+        listens for to resume the interrupted workflow.
+
+        Args:
+            question: The question text to display.
+            options: Optional list of predefined choices.
+
+        Returns:
+            The mounted QuestionCard widget for reference.
+        """
+        card = QuestionCard(question, options)
+        self._mount_block(card)
+        # Auto-scroll so the user sees the question immediately
+        if self._auto_scroll_during_stream:
+            self.call_after_refresh(self._scroll_to_end)
+        return card
 
     def clear_conversation(self) -> None:
         """Remove all blocks from the conversation."""

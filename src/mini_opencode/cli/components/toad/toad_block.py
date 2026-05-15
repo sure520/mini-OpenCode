@@ -11,15 +11,17 @@ Each block represents a discrete unit in the conversation stream:
 
 from __future__ import annotations
 
+import asyncio
 import difflib
 from typing import Any
 
+from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.message import Message
 from textual.widget import Widget
-from textual.widgets import Markdown, Static
+from textual.widgets import Markdown, Static, TextArea
 
 
 # ---------------------------------------------------------------------------
@@ -506,3 +508,294 @@ class DiffBlock(VerticalScroll):
             tofile=f"b/{self._path}",
         )
         return "".join(diff) or "(no changes)"
+
+
+# ---------------------------------------------------------------------------
+# QuestionTextArea  – custom TextArea for HITL free-text input
+# ---------------------------------------------------------------------------
+
+
+class QuestionTextArea(TextArea):
+    """Custom TextArea for QuestionCard that submits on Enter.
+
+    Plain Enter submits the answer; Shift+Enter inserts a newline
+    (standard chat UX).
+    """
+
+    class SubmitRequested(Message):
+        """Posted when the user presses Enter to submit."""
+        pass
+
+    def on_key(self, event: events.Key) -> None:
+        if event.key == "enter":
+            event.prevent_default()
+            event.stop()
+            self.post_message(self.SubmitRequested())
+
+
+# ---------------------------------------------------------------------------
+# QuestionCard  (HITL interactive card)
+# ---------------------------------------------------------------------------
+
+
+class QuestionCard(Widget):
+    """Interactive question card for human-in-the-loop (HITL) interaction.
+
+    Displays a question with numbered options and a custom-input row.
+    The user can:
+    1. Press a number key (1-N) to select an option
+    2. Press Enter to confirm the selection
+    3. Select the last row "Type your own answer" to switch to
+       free-text input mode
+    4. In free-text mode, type an answer and press Enter to submit
+
+    After submission, posts an ``Answered`` message with the user's
+    answer string.  The controller (agent_controller) listens for
+    this message and resumes the interrupted workflow.
+
+    Visual design mimics the reference screenshot: purple accent
+    bar on the left, numbered option rows, and a highlighted
+    custom-input row at the bottom.
+    """
+
+    can_focus = True
+
+    DEFAULT_CSS = """
+    QuestionCard {
+        border-left: tall $accent;
+        background: $accent 10%;
+        padding: 1 2;
+        margin: 1 1 1 0;
+        height: auto;
+    }
+
+    QuestionCard .question-title {
+        color: $text-primary;
+        text-style: bold;
+        margin: 0 0 1 0;
+    }
+
+    QuestionCard .option-list {
+        margin: 0 0 1 0;
+    }
+
+    QuestionCard .option-item {
+        color: $text-secondary;
+        padding: 0 1 0 2;
+    }
+
+    QuestionCard .option-item.-selected {
+        color: $accent;
+        text-style: bold;
+        background: $accent 20%;
+    }
+
+    QuestionCard .custom-row {
+        color: $accent;
+        text-style: bold underline;
+        padding: 0 1 0 2;
+    }
+
+    QuestionCard .custom-row.-selected {
+        background: $accent 25%;
+    }
+
+    QuestionCard .custom-input {
+        display: none;
+        margin: 0 1 0 2;
+    }
+
+    QuestionCard .custom-input.-active {
+        display: block;
+    }
+
+    QuestionCard #custom-text {
+        width: 1fr;
+    }
+    """
+
+    class Answered(Message):
+        """User answered the HITL question."""
+
+        def __init__(self, answer: str) -> None:
+            self.answer = answer
+            super().__init__()
+
+    BINDINGS = [
+        Binding("1", "select_1", "Option 1", show=False),
+        Binding("2", "select_2", "Option 2", show=False),
+        Binding("3", "select_3", "Option 3", show=False),
+        Binding("4", "select_4", "Option 4", show=False),
+        Binding("5", "select_5", "Option 5", show=False),
+        Binding("6", "select_6", "Option 6", show=False),
+        Binding("7", "select_7", "Option 7", show=False),
+        Binding("8", "select_8", "Option 8", show=False),
+        Binding("9", "select_9", "Option 9", show=False),
+        Binding("up", "select_prev", "Previous", show=False),
+        Binding("down", "select_next", "Next", show=False),
+        Binding("enter", "confirm", "Confirm", show=False),
+        Binding("escape", "cancel", "Cancel", show=False),
+    ]
+
+    def __init__(
+        self,
+        question: str,
+        options: list[str] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(**kwargs)
+        self._question = question
+        self._options = options or []
+        self._selected_index: int = -1  # -1 = nothing selected
+        self._custom_mode: bool = False  # True = free-text input
+        self._total_items: int = len(self._options) + 1  # options + custom row
+        self._answer_future: asyncio.Future[str] = asyncio.Future()
+
+    def compose(self) -> ComposeResult:
+        yield Static(self._question, classes="question-title", markup=False)
+        yield Vertical(classes="option-list")
+
+    def on_mount(self) -> None:
+        """Populate the option list after mounting."""
+        option_list = self.query_one(".option-list", Vertical)
+
+        for i, option_text in enumerate(self._options):
+            item = Static(
+                f"{i + 1}. {option_text}",
+                classes="option-item",
+                markup=False,
+            )
+            option_list.mount(item)
+
+        # Add the custom-input row at the bottom
+        custom_idx = len(self._options) + 1
+        custom_row = Static(
+            f"{custom_idx}. Type your own answer",
+            classes="custom-row",
+            markup=False,
+        )
+        option_list.mount(custom_row)
+
+        # Text input for custom mode (multi-line TextArea; Enter submits,
+        # Shift+Enter inserts a newline – standard chat UX).
+        custom_input = Vertical(classes="custom-input")
+        self.mount(custom_input)
+        custom_input.mount(
+            QuestionTextArea(
+                id="custom-text",
+                classes="custom-textarea",
+            )
+        )
+
+        # Start with first option selected if available
+        if self._options:
+            self._selected_index = 0
+            self._update_selection_highlight()
+
+    # ------------------------------------------------------------------
+    # Selection helpers
+    # ------------------------------------------------------------------
+
+    def _select(self, index: int) -> None:
+        """Set the selected item index and update highlight."""
+        if 0 <= index < self._total_items:
+            self._selected_index = index
+            self._custom_mode = (index == len(self._options))  # last item = custom
+            self._update_selection_highlight()
+
+    def _update_selection_highlight(self) -> None:
+        """Update the visual highlight on option items."""
+        items = self.query(".option-item")
+        for i, item in enumerate(items):
+            item.set_class(i == self._selected_index, "-selected")
+
+        custom_row = self.query_one(".custom-row", Static)
+        custom_row.set_class(self._custom_mode, "-selected")
+
+        # Show/hide custom input area
+        custom_input = self.query_one(".custom-input", Vertical)
+        custom_input.set_class(self._custom_mode, "-active")
+
+        if self._custom_mode:
+            try:
+                text_area = self.query_one("#custom-text", TextArea)
+                text_area.focus()
+            except Exception:
+                pass
+
+    # ------------------------------------------------------------------
+    # Keyboard actions
+    # ------------------------------------------------------------------
+
+    def action_select_prev(self) -> None:
+        """Move selection to previous item."""
+        if self._selected_index > 0:
+            self._select(self._selected_index - 1)
+
+    def action_select_next(self) -> None:
+        """Move selection to next item."""
+        if self._selected_index < self._total_items - 1:
+            self._select(self._selected_index + 1)
+
+    def action_select_1(self) -> None:
+        self._select_by_key(1)
+    def action_select_2(self) -> None:
+        self._select_by_key(2)
+    def action_select_3(self) -> None:
+        self._select_by_key(3)
+    def action_select_4(self) -> None:
+        self._select_by_key(4)
+    def action_select_5(self) -> None:
+        self._select_by_key(5)
+    def action_select_6(self) -> None:
+        self._select_by_key(6)
+    def action_select_7(self) -> None:
+        self._select_by_key(7)
+    def action_select_8(self) -> None:
+        self._select_by_key(8)
+    def action_select_9(self) -> None:
+        self._select_by_key(9)
+
+    def _select_by_key(self, num: int) -> None:
+        """Select an item by its number key."""
+        if num <= self._total_items:
+            self._select(num - 1)  # 0-based index
+
+    def action_confirm(self) -> None:
+        """Confirm the current selection and post Answered message."""
+        if self._selected_index < 0:
+            return  # Nothing selected
+
+        if self._custom_mode:
+            # Get the custom text from the multi-line TextArea
+            try:
+                text_area = self.query_one("#custom-text", TextArea)
+                answer = text_area.text.strip()
+                if not answer:
+                    return  # Empty input, don't submit
+            except Exception:
+                answer = ""
+        else:
+            answer = self._options[self._selected_index]
+
+        self.post_message(self.Answered(answer))
+        # Resolve the internal future so callers awaiting the answer
+        # can proceed without relying on Textual's removed ``on()`` API.
+        if not self._answer_future.done():
+            self._answer_future.set_result(answer)
+
+    def on_question_text_area_submit_requested(self, event: QuestionTextArea.SubmitRequested) -> None:
+        """Handle Enter press in the custom TextArea – submit the answer."""
+        event.stop()
+        self.action_confirm()
+
+    def action_cancel(self) -> None:
+        """Cancel the question and submit an empty answer."""
+        self.post_message(self.Answered("(cancelled)"))
+        if not self._answer_future.done():
+            self._answer_future.set_result("(cancelled)")
+
+    @property
+    def answer_future(self) -> asyncio.Future[str]:
+        """Future that resolves when the user answers or cancels."""
+        return self._answer_future

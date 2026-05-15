@@ -26,8 +26,11 @@ The Subagents pattern follows these core principles from LangGraph docs:
    window, preventing context bloat in the main conversation.
 
 4. **No Direct User Interaction**: Subagents return results to the
-   supervisor, not to the user. The supervisor synthesizes and presents
-   the final response to the user.
+   supervisor, not to the user.  The supervisor synthesizes and presents
+   the final response to the user.  For human-in-the-loop (HITL)
+   clarification questions, the supervisor itself calls the ``question``
+   tool, which triggers ``interrupt()`` via the ``question_handler``
+   node to pause execution until the user responds.
 
 ## Comparison with DAG Workflow (workflow.py)
 
@@ -51,7 +54,27 @@ The Subagents pattern follows these core principles from LangGraph docs:
 The supervisor can call subagents in any order and any number of times,
 unlike the DAG workflow which follows a fixed planner→coder→tester→fixer pipeline.
 
-## Tool Patterns
+## HITL Data Flow (Question Tool)
+
+The ``question`` tool is a **supervisor-level tool** — only the
+supervisor can call it.  This design is essential because LangGraph
+subagents are "one-shot tools" that cannot be paused/resumed.
+Placing the question tool at the supervisor level ensures:
+
+- The interrupt happens in a graph that has a checkpointer
+- Resume preserves the full supervisor state (conversation history)
+- Subagents remain stateless and disposable
+
+Data flow:
+
+1. **Supervisor LLM** calls ``question_tool("Which framework?", ["FastAPI", "Flask"])``
+2. **ToolNode** executes the tool → ``ToolMessage(content='{"__hitl__":"question",...}')``
+3. **question_handler** node scans the ToolMessage, finds the ``__hitl__``
+   marker, and calls ``interrupt(payload)`` to pause the graph
+4. **User** answers via TUI ``QuestionCard``
+5. **resume_run()** sends ``Command(resume=answer)`` → graph resumes
+6. **question_handler** returns ``HumanMessage(answer)`` → supervisor
+   continues with the user's answer in its conversation history
 
 This module supports two tool patterns as described in LangGraph docs:
 
@@ -80,26 +103,35 @@ Following LangGraph's context engineering recommendations:
 """
 
 from enum import Enum
+import operator
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import structlog
-from langchain.agents import create_agent
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool, tool
+from langgraph.graph import END, MessagesState, StateGraph
+from langgraph.prebuilt import ToolNode, tools_condition
+from langgraph.types import interrupt
 
+from mini_opencode.agents.middleware.message_validation import fix_incomplete_tool_calls
 from mini_opencode.agents.state import MultiAgentState
 from mini_opencode.agents.types import CoordinationState
-from mini_opencode.agents.workers import ManagerAgent
 from mini_opencode.models import init_chat_model
 from mini_opencode.prompts.template import apply_prompt_template
 from mini_opencode.skills import load_skills
 from mini_opencode.tools import (
     bash_tool,
     edit_tool,
+    get_today_date_tool,
     grep_tool,
     ls_tool,
+    question_tool,
     read_tool,
+    todo_write_tool,
+    tree_tool,
+    web_crawl_tool,
+    web_search_tool,
     write_tool,
 )
 
@@ -185,6 +217,251 @@ def _load_system_prompt(
 
 
 # ---------------------------------------------------------------------------
+# Subagent Graph Builder (Native StateGraph)
+# ---------------------------------------------------------------------------
+
+
+def _build_subagent_graph(
+    model: Any,
+    tools: list[BaseTool],
+    system_prompt: str,
+    name: str,
+) -> Any:
+    """Build a ReAct-style subagent graph using native StateGraph API.
+
+    This is equivalent to ``create_agent(model, tools, system_prompt, name)``
+    but uses LangGraph's native ``StateGraph`` API to explicitly define
+    the agent loop (agent -> tools -> agent -> ... -> END).
+
+    The graph structure:
+        agent_node (LLM call) -> tools_condition -> tool_node / END
+        tool_node -> agent_node
+
+    Args:
+        model: Language model to bind tools to.
+        tools: List of tools available to this subagent.
+        system_prompt: System prompt prepended to every LLM call.
+        name: Name for the compiled graph (visible in LangGraph Studio).
+
+    Returns:
+        Compiled LangGraph subagent ready for invocation.
+    """
+    subagent_log = logger.bind(component="subagent_graph", name=name)
+    subagent_log.info("building_subagent_graph", tool_count=len(tools))
+
+    graph = StateGraph(MessagesState)
+
+    # Bind tools to model for this subagent
+    model_with_tools = model.bind_tools(tools)
+
+    async def agent_node(state: dict[str, Any]) -> dict[str, Any]:
+        """Call LLM with system prompt and conversation history."""
+        messages = [SystemMessage(content=system_prompt), *state["messages"]]
+        # Fix incomplete tool_call sequences before sending to the LLM.
+        messages = fix_incomplete_tool_calls(messages)
+        response = await model_with_tools.ainvoke(messages)
+        return {"messages": [response]}
+
+    # Tool execution node using LangGraph prebuilt
+    tool_node = ToolNode(tools)
+
+    # Define graph topology
+    graph.add_node("agent", agent_node)
+    graph.add_node("tools", tool_node)
+    graph.set_entry_point("agent")
+    graph.add_conditional_edges(
+        "agent",
+        tools_condition,
+        {"tools": "tools", END: END},
+    )
+    graph.add_edge("tools", "agent")
+
+    compiled = graph.compile(name=name)
+    subagent_log.info("subagent_graph_built")
+    return compiled
+
+
+# ---------------------------------------------------------------------------
+# Subagent-Specific Tools
+# ---------------------------------------------------------------------------
+# The question_tool is defined in mini_opencode/tools/question/ and
+# returns a JSON payload with an ``__hitl__`` marker.  It is available
+# as a **supervisor-level tool** — the supervisor decides when to ask
+# the user a clarification question, and the supervisor's
+# ``question_handler`` node recognises the marker and triggers
+# ``interrupt()`` to pause execution until the user responds.
+#
+# Subagents do NOT have access to ``question_tool`` because LangGraph
+# subagents are "one-shot tools" that cannot be paused/resumed.
+# Placing the question tool at the supervisor level ensures:
+# - The interrupt happens in a graph that has a checkpointer
+# - Resume preserves the full supervisor state (conversation history)
+# - Subagents remain stateless and disposable
+#
+# write_plan_tool remains inline because it is specific to the planner
+# subagent and has no cross-agent reuse requirements.
+
+
+@tool(
+    "write_plan",
+    description=(
+        "Write a plan file to the project plans directory. "
+        "Only files under .mini-opencode/project/plans/ with .md "
+        "extension are allowed. Use this to save implementation plans."
+    ),
+)
+def write_plan_tool(path: str, content: str) -> str:
+    """Write a plan markdown file.
+
+    Only paths under .mini-opencode/project/plans/*.md are permitted.
+    This tool is restricted to prevent the planner from editing
+    source code or other project files.
+
+    Args:
+        path: Absolute path to the plan file (must end in .md
+              and reside under the plans directory).
+        content: The markdown content to write.
+
+    Returns:
+        Success or error message.
+    """
+    from mini_opencode import project as proj
+
+    _path = Path(path)
+    plans_dir = Path(proj.root_dir) / ".mini-opencode" / "project" / "plans"
+    try:
+        resolved = _path.resolve()
+        plans_resolved = plans_dir.resolve()
+        # Security: only allow writes under the plans directory
+        if not str(resolved).startswith(str(plans_resolved)):
+            return (
+                f"Error: Only plan files under {plans_dir} are allowed. "
+                f"Got: {path}"
+            )
+        if resolved.suffix != ".md":
+            return f"Error: Plan files must have .md extension. Got: {path}"
+        # Ensure directory exists
+        resolved.parent.mkdir(parents=True, exist_ok=True)
+        resolved.write_text(content, encoding="utf-8")
+        return f"Plan file written at {resolved}."
+    except Exception as e:
+        return f"Error writing plan file: {e}"
+
+
+# ---------------------------------------------------------------------------
+# HITL Question Handler (supervisor-graph-level interrupt)
+# ---------------------------------------------------------------------------
+# The ``question`` tool is a supervisor-level tool.  When the supervisor
+# LLM calls it, the ToolNode produces a ToolMessage with a JSON payload
+# containing an ``__hitl__`` marker.  The ``question_handler`` node
+# scans the ToolMessage content and, when the marker is found, calls
+# ``interrupt()`` to pause the graph until the user responds.
+#
+# This design avoids placing ``question_tool`` inside subagents because
+# LangGraph subagents are "one-shot tools" — they run to completion and
+# cannot be paused/resumed.  By keeping the question tool at the
+# supervisor level:
+# - The interrupt happens in a graph that has a checkpointer
+# - Resume preserves the full supervisor state (conversation history)
+# - Subagents remain stateless and disposable
+
+
+def _extract_hitl_payload(content: str) -> dict | None:
+    """Try to parse a HITL JSON payload from a ToolMessage content string.
+
+    Returns the parsed dict if ``__hitl__`` key is present, else None.
+    Handles both pure-JSON and mixed-text-with-JSON payloads.
+    """
+    import json as _json
+
+    # Fast path: content is pure JSON
+    try:
+        data = _json.loads(content)
+        if isinstance(data, dict) and data.get("__hitl__") == "question":
+            return data
+    except (_json.JSONDecodeError, TypeError):
+        pass
+
+    # Slow path: JSON embedded in a larger text
+    # Look for a JSON object containing __hitl__
+    start = content.find('{')
+    while start != -1:
+        end = content.rfind('}', start)
+        if end <= start:
+            break
+        try:
+            data = _json.loads(content[start:end + 1])
+            if isinstance(data, dict) and data.get("__hitl__") == "question":
+                return data
+        except (_json.JSONDecodeError, TypeError):
+            pass
+        start = content.find('{', start + 1)
+
+    return None
+
+
+async def question_handler(state: dict[str, Any]) -> dict[str, Any]:
+    """Supervisor-graph node that checks tool results for HITL questions.
+
+    Scans recent ToolMessage results for ``__hitl__"question"`` markers.
+    When found, calls ``interrupt()`` to pause graph execution and wait
+    for the user's response.  On resume, the interrupt() return value
+    is the user's answer, which is injected as a HumanMessage.
+
+    **Critical**: Each HITL ToolMessage is identified by its
+    ``tool_call_id``.  After processing, the ID is added to
+    ``processed_hitl_ids`` so that subsequent iterations skip it.
+    Without this guard, the node would re-trigger ``interrupt()``
+    on the same old ToolMessage every time the ``tools`` node
+    completes, causing duplicate QuestionCards in the TUI.
+
+    If no HITL marker is found, this node is a no-op pass-through.
+    """
+    messages = state.get("messages", [])
+    processed_ids = set(state.get("processed_hitl_ids", []))
+
+    # Scan recent ToolMessage results (most recent first)
+    for msg in reversed(messages):
+        if not isinstance(msg, ToolMessage):
+            continue
+
+        # Skip ToolMessages whose HITL marker was already handled
+        # in a previous iteration (prevents duplicate interrupts).
+        msg_id = getattr(msg, "tool_call_id", None) or ""
+        if msg_id in processed_ids:
+            continue
+
+        content = str(msg.content)
+        payload = _extract_hitl_payload(content)
+        if payload is None:
+            continue
+
+        # Found a HITL question marker → interrupt and wait for user
+        log = logger.bind(component="question_handler")
+
+        # interrupt() pauses the graph on the first invocation.
+        # On resume (Command(resume=answer)), the node is re-invoked
+        # from the beginning and interrupt() returns the answer
+        # immediately.  We only log *after* interrupt() returns so
+        # that the log is not duplicated between initial call and
+        # resume re-invocation.
+        user_answer = interrupt(payload)
+
+        # Inject the user's answer as a HumanMessage so the
+        # supervisor can see it in the next iteration.
+        # Also record the tool_call_id in processed_hitl_ids so
+        # this question is never re-triggered.
+        log.info("hitl_resumed", question=payload.get("question", "")[:80], answer=str(user_answer)[:200], tool_call_id=msg_id)
+        return {
+            "messages": [HumanMessage(content=str(user_answer))],
+            "processed_hitl_ids": [msg_id],
+        }
+
+    # No HITL question found → pass through unchanged
+    return {}
+
+
+# ---------------------------------------------------------------------------
 # Subagent State
 # ---------------------------------------------------------------------------
 
@@ -198,10 +475,15 @@ class SubagentsState(MultiAgentState):
     Attributes:
         subagent_history: Record of subagent invocations and results.
         iteration_count: Number of fix-test iterations performed.
+        processed_hitl_ids: Set of ``tool_call_id`` values for HITL
+            ToolMessages that have already been handled by
+            ``question_handler``.  Prevents the node from re-triggering
+            ``interrupt()`` on the same question in subsequent iterations.
     """
 
     subagent_history: list[dict[str, Any]]
     iteration_count: int
+    processed_hitl_ids: Annotated[list[str], operator.add] = []
 
 
 # ---------------------------------------------------------------------------
@@ -216,10 +498,20 @@ class SubagentsState(MultiAgentState):
 def create_subagent_tools(model: Any = None) -> list[BaseTool]:
     """Create subagent tools using the 'Tool per Agent' pattern.
 
-    Each subagent is a full LangGraph agent (created via ``create_agent``)
-    wrapped as a tool.  The supervisor can call these tools to delegate work
-    to specialized agents.  Subagent invocations start with fresh state,
-    providing context isolation.
+    Each subagent is a native StateGraph agent (built via
+    ``_build_subagent_graph``) wrapped as a tool.  The supervisor can
+    call these tools to delegate work to specialized agents.  Subagent
+    invocations start with fresh state, providing context isolation.
+
+    Tool assignments are strictly scoped by subagent role:
+
+    - **Planner**: read-only tools + write_plan + todo_write.
+      Cannot edit source code — only plan files.
+    - **Explore**: pure read-only tools for codebase exploration.
+      No write/edit capabilities at all.
+    - **Coder**: full code editing tools (read, write, edit) + search.
+    - **Tester**: test execution tools (bash, read, grep).
+    - **Debugger**: targeted fix tools (read, edit) + search + bash.
 
     Key design choices (following LangGraph subagents docs):
     - **Subagent specs**: Tool names and descriptions help the supervisor
@@ -238,20 +530,34 @@ def create_subagent_tools(model: Any = None) -> list[BaseTool]:
     """
     model = model or init_chat_model()
 
-    # --- Planner Tool ---
-    # The planner uses ManagerAgent for task decomposition.
-    # Unlike other subagents, it doesn't need code tools — it only
-    # reasons about task structure and outputs a plan.
+    # --- Planner Subagent ---
+    # Read-only exploration + restricted plan-file writing.
+    # Cannot edit source code — only .mini-opencode/project/plans/*.md.
+    # Note: question_tool is NOT included here — it belongs to the
+    # supervisor level because subagents cannot be paused/resumed.
+    planner_agent = _build_subagent_graph(
+        model=model,
+        tools=[
+            read_tool, grep_tool, tree_tool, ls_tool,
+            bash_tool, web_search_tool, web_crawl_tool,
+            todo_write_tool, write_plan_tool,
+        ],
+        system_prompt=_load_system_prompt('workflow_planner'),
+        name='planner_subagent',
+    )
+
     @tool(
         "plan_task",
         description=(
-            "Analyze a coding request and decompose it into structured subtasks. "
-            "Use this when you need to break down a complex request into smaller, "
-            "manageable tasks with clear types (coder/tester/debugger) and dependencies."
+            "Invoke the Planner subagent to analyze a coding request and create "
+            "an implementation plan. The planner can read files, search the codebase, "
+            "and write plan files. "
+            "It cannot modify source code. Use this for task decomposition, "
+            "requirements analysis, and creating structured plans."
         ),
     )
     async def plan_task(query: str) -> str:
-        """Decompose a coding request into subtasks.
+        """Invoke the Planner subagent.
 
         Args:
             query: The coding request or task description to plan.
@@ -262,48 +568,71 @@ def create_subagent_tools(model: Any = None) -> list[BaseTool]:
         log = logger.bind(subagent="planner")
         log.info("planner_invoked", query_length=len(query))
 
-        manager = ManagerAgent(model=model)
         try:
-            plan = await manager.decompose_task(query)
-
-            # Format plan as readable text for the supervisor
-            subtask_lines: list[str] = []
-            for i, subtask in enumerate(plan.subtasks, 1):
-                deps = (
-                    f" (depends on: {', '.join(subtask.dependencies)})"
-                    if subtask.dependencies
-                    else ""
-                )
-                subtask_lines.append(
-                    f"{i}. [{subtask.task_type.value.upper()}] "
-                    f"{subtask.description}{deps}"
-                )
-
-            execution_info = ""
-            if plan.execution_order:
-                execution_info = f"\n\nExecution order: {plan.execution_order}"
-
-            result = (
-                f"## Task Plan\n\n"
-                f"**Parent Task**: {plan.parent_task.original_request}\n\n"
-                f"### Subtasks ({len(plan.subtasks)} total)\n"
-                + "\n".join(subtask_lines)
-                + execution_info
+            result = await planner_agent.ainvoke(
+                {"messages": [HumanMessage(content=query)]},
             )
-
-            log.info("planner_completed", subtask_count=len(plan.subtasks))
-            return result
+            output = str(result["messages"][-1].content)
+            log.info("planner_completed", output_length=len(str(output)))
+            return str(output)
 
         except Exception as e:
             log.error("planner_failed", error=str(e))
-            return f"Planning failed: {str(e)}. Proceed with the task directly."
+            return f"Planner agent failed: {str(e)}"
+
+    # --- Explore Subagent ---
+    # Pure read-only codebase exploration. No write/edit capabilities.
+    explore_agent = _build_subagent_graph(
+        model=model,
+        tools=[
+            read_tool, grep_tool, tree_tool, ls_tool,
+            bash_tool, web_search_tool, web_crawl_tool,
+        ],
+        system_prompt=_load_system_prompt('workflow_explore'),
+        name='explore_subagent',
+    )
+
+    @tool(
+        "call_explore_agent",
+        description=(
+            "Invoke the Explore subagent for fast codebase exploration and search. "
+            "Use this when you need to: understand project structure, find files, "
+            "search code patterns, or gather information without making any changes. "
+            "This agent is read-only and cannot modify any files."
+        ),
+    )
+    async def call_explore_agent(query: str) -> str:
+        """Invoke the Explore subagent.
+
+        Args:
+            query: Description of what to explore or search for.
+
+        Returns:
+            Exploration findings and relevant information.
+        """
+        log = logger.bind(subagent="explore")
+        log.info("explore_invoked", query_length=len(query))
+
+        try:
+            result = await explore_agent.ainvoke(
+                {"messages": [HumanMessage(content=query)]},
+            )
+            output = str(result["messages"][-1].content)
+            log.info("explore_completed", output_length=len(str(output)))
+            return str(output)
+
+        except Exception as e:
+            log.error("explore_failed", error=str(e))
+            return f"Explore agent failed: {str(e)}"
 
     # --- Coder Subagent ---
-    # The coder is a full LangGraph agent with code editing tools.
-    # It runs in its own context window (stateless invocation).
-    coder_agent = create_agent(
+    # Full code editing capabilities: read, write, edit + search + bash.
+    coder_agent = _build_subagent_graph(
         model=model,
-        tools=[read_tool, write_tool, edit_tool, grep_tool, ls_tool],
+        tools=[
+            read_tool, write_tool, edit_tool,
+            grep_tool, ls_tool, bash_tool, web_search_tool,
+        ],
         system_prompt=_load_system_prompt('workflow_coder'),
         name='coder_subagent',
     )
@@ -333,7 +662,7 @@ def create_subagent_tools(model: Any = None) -> list[BaseTool]:
             result = await coder_agent.ainvoke(
                 {"messages": [HumanMessage(content=query)]},
             )
-            output = result["messages"][-1].content
+            output = str(result["messages"][-1].content)
             log.info("coder_completed", output_length=len(str(output)))
             return str(output)
 
@@ -342,10 +671,10 @@ def create_subagent_tools(model: Any = None) -> list[BaseTool]:
             return f"Coder agent failed: {str(e)}"
 
     # --- Tester Subagent ---
-    # The tester is a full LangGraph agent with test execution tools.
-    tester_agent = create_agent(
+    # Test execution: bash for running tests, read/grep for analysis.
+    tester_agent = _build_subagent_graph(
         model=model,
-        tools=[bash_tool, read_tool, grep_tool],
+        tools=[bash_tool, read_tool, grep_tool, ls_tool],
         system_prompt=_load_system_prompt('workflow_tester'),
         name='tester_subagent',
     )
@@ -375,7 +704,7 @@ def create_subagent_tools(model: Any = None) -> list[BaseTool]:
             result = await tester_agent.ainvoke(
                 {"messages": [HumanMessage(content=query)]},
             )
-            output = result["messages"][-1].content
+            output = str(result["messages"][-1].content)
             log.info("tester_completed", output_length=len(str(output)))
             return str(output)
 
@@ -384,8 +713,8 @@ def create_subagent_tools(model: Any = None) -> list[BaseTool]:
             return f"Tester agent failed: {str(e)}"
 
     # --- Debugger Subagent ---
-    # The debugger is a full LangGraph agent with code analysis and fixing tools.
-    debugger_agent = create_agent(
+    # Targeted fix: read + edit (no write), search + bash for verification.
+    debugger_agent = _build_subagent_graph(
         model=model,
         tools=[read_tool, edit_tool, grep_tool, ls_tool, bash_tool],
         system_prompt=_load_system_prompt('workflow_debugger'),
@@ -417,7 +746,7 @@ def create_subagent_tools(model: Any = None) -> list[BaseTool]:
             result = await debugger_agent.ainvoke(
                 {"messages": [HumanMessage(content=query)]},
             )
-            output = result["messages"][-1].content
+            output = str(result["messages"][-1].content)
             log.info("debugger_completed", output_length=len(str(output)))
             return str(output)
 
@@ -425,7 +754,7 @@ def create_subagent_tools(model: Any = None) -> list[BaseTool]:
             log.error("debugger_failed", error=str(e))
             return f"Debugger agent failed: {str(e)}"
 
-    return [plan_task, call_coder_agent, call_tester_agent, call_debugger_agent]
+    return [plan_task, call_explore_agent, call_coder_agent, call_tester_agent, call_debugger_agent]
 
 
 # ---------------------------------------------------------------------------
@@ -452,6 +781,7 @@ class SubagentName(str, Enum):
     """
 
     PLANNER = "planner"
+    EXPLORE = "explore"
     CODER = "coder"
     TESTER = "tester"
     DEBUGGER = "debugger"
@@ -460,7 +790,8 @@ class SubagentName(str, Enum):
 # Registry of subagent descriptions used by both the dispatch tool and
 # the list_agents discovery tool.
 AGENT_DESCRIPTIONS: dict[str, str] = {
-    "planner": "Analyze and decompose coding requests into structured subtasks",
+    "planner": "Analyze requests, create plans, write plan files (read-only for source code)",
+    "explore": "Explore codebase, search files and code patterns, gather information (read-only, no modifications)",
     "coder": "Generate code, create files, implement features, modify existing code",
     "tester": "Run tests, validate code changes, verify implementations",
     "debugger": "Analyze errors, fix bugs, debug failing tests, repair code",
@@ -487,27 +818,44 @@ def create_dispatch_tools(model: Any = None) -> list[BaseTool]:
     model = model or init_chat_model()
 
     # Create subagents for the registry.
-    # Each subagent is a full LangGraph agent that runs in its own context.
+    # Each subagent is a native StateGraph agent that runs in its own context.
+    # Tool assignments are strictly scoped by role to prevent cross-concern access.
     subagents: dict[str, Any] = {
-        "planner": create_agent(
+        "planner": _build_subagent_graph(
             model=model,
-            tools=[],
+            tools=[
+                read_tool, grep_tool, tree_tool, ls_tool,
+                bash_tool, web_search_tool, web_crawl_tool,
+                todo_write_tool, write_plan_tool,
+            ],
             system_prompt=_load_system_prompt('workflow_planner'),
             name='planner_subagent',
         ),
-        "coder": create_agent(
+        "explore": _build_subagent_graph(
             model=model,
-            tools=[read_tool, write_tool, edit_tool, grep_tool, ls_tool],
+            tools=[
+                read_tool, grep_tool, tree_tool, ls_tool,
+                bash_tool, web_search_tool, web_crawl_tool,
+            ],
+            system_prompt=_load_system_prompt('workflow_explore'),
+            name='explore_subagent',
+        ),
+        "coder": _build_subagent_graph(
+            model=model,
+            tools=[
+                read_tool, write_tool, edit_tool,
+                grep_tool, ls_tool, bash_tool, web_search_tool,
+            ],
             system_prompt=_load_system_prompt('workflow_coder'),
             name='coder_subagent',
         ),
-        "tester": create_agent(
+        "tester": _build_subagent_graph(
             model=model,
-            tools=[bash_tool, read_tool, grep_tool],
+            tools=[bash_tool, read_tool, grep_tool, ls_tool],
             system_prompt=_load_system_prompt('workflow_tester'),
             name='tester_subagent',
         ),
-        "debugger": create_agent(
+        "debugger": _build_subagent_graph(
             model=model,
             tools=[read_tool, edit_tool, grep_tool, ls_tool, bash_tool],
             system_prompt=_load_system_prompt('workflow_debugger'),
@@ -544,7 +892,8 @@ def create_dispatch_tools(model: Any = None) -> list[BaseTool]:
         """Launch an ephemeral subagent for a task.
 
         Available agents:
-        - planner: Analyze and decompose coding requests
+        - planner: Analyze requests, create plans, write plan files
+        - explore: Explore codebase and search for information (read-only)
         - coder: Generate code and implement features
         - tester: Run tests and validate code
         - debugger: Fix bugs and debug errors
@@ -572,7 +921,7 @@ def create_dispatch_tools(model: Any = None) -> list[BaseTool]:
             result = await agent.ainvoke(
                 {"messages": [HumanMessage(content=description)]},
             )
-            output = result["messages"][-1].content
+            output = str(result["messages"][-1].content)
             log.info("subagent_completed", agent=agent_name.value)
             return str(output)
 
@@ -592,16 +941,26 @@ def build_subagents_workflow(
     model: Any = None,
     pattern: str = "tool_per_agent",
     custom_tools: list[BaseTool] | None = None,
+    checkpointer: Any | None = None,
 ) -> Any:
-    """Build the Subagents workflow with a supervisor agent.
+    """Build the Subagents workflow with a native StateGraph supervisor.
 
-    Creates a supervisor agent that coordinates specialized subagents
-    by calling them as tools.  The supervisor has full control over which
-    subagent to invoke and how to combine their results.
+    Creates a supervisor agent using LangGraph's native ``StateGraph`` API
+    that coordinates specialized subagents by calling them as tools.
+    The supervisor has full control over which subagent to invoke
+    and how to combine their results.
 
-    This is the main entry point for creating a subagents workflow.
-    The returned compiled graph can be invoked directly or used with
-    LangGraph CLI for debugging.
+    The graph structure:
+        supervisor_node -> tools_condition -> tool_node / END
+        tool_node -> question_handler -> supervisor_node
+
+    The ``question_handler`` node scans ToolMessage results for HITL
+    markers (from ``question_tool``) and triggers ``interrupt()``
+    to pause execution until the user responds.
+
+    A ``checkpointer`` is required for the interrupt/resume mechanism
+    to work – it persists the graph state so execution can resume
+    after the user's answer is provided via ``Command(resume=...)``.
 
     Args:
         model: Language model for the supervisor. If None, uses default.
@@ -612,9 +971,11 @@ def build_subagents_workflow(
               Best for large or dynamic agent registries. Simpler composition.
         custom_tools: Additional tools to add to the supervisor alongside
             the subagent tools.
+        checkpointer: LangGraph checkpointer for persisting state. Required
+            for interrupt/resume (HITL question) support.
 
     Returns:
-        Compiled LangGraph supervisor agent ready for invocation.
+        Compiled LangGraph workflow ready for invocation.
 
     Raises:
         ValueError: If an invalid pattern is specified.
@@ -635,22 +996,50 @@ def build_subagents_workflow(
             f"Must be 'tool_per_agent' or 'single_dispatch'."
         )
 
-    # Combine subagent tools with any custom tools
-    all_tools = subagent_tools + (custom_tools or [])
+    # Combine subagent tools with question_tool and any custom tools.
+    # question_tool is a supervisor-level tool — the supervisor decides
+    # when to ask the user a clarification question.  The supervisor's
+    # question_handler node detects the ``__hitl__`` marker in the
+    # ToolMessage and triggers interrupt() to pause execution.
+    all_tools = [question_tool] + subagent_tools + (custom_tools or [])
 
-    # Create the supervisor agent.
-    # The supervisor is a full ReAct-style LangGraph agent that:
-    # 1. Receives the user's request
-    # 2. Decides which subagent tool(s) to call
-    # 3. Waits for subagent results
-    # 4. Decides next steps based on results
-    # 5. Synthesizes the final response
-    supervisor = create_agent(
-        model=model,
-        tools=all_tools,
-        system_prompt=_load_system_prompt('subagents_supervisor'),
-        state_schema=SubagentsState,
-        name='supervisor_agent',
+    # Build the supervisor workflow using native StateGraph API.
+    supervisor_prompt = _load_system_prompt('subagents_supervisor')
+    model_with_tools = model.bind_tools(all_tools)
+
+    async def supervisor_node(state: dict[str, Any]) -> dict[str, Any]:
+        """Supervisor LLM node: call model with system prompt and history."""
+        messages = [SystemMessage(content=supervisor_prompt), *state["messages"]]
+        # Fix incomplete tool_call sequences (e.g. from a cancelled session)
+        # before sending to the LLM to prevent 400 errors.
+        messages = fix_incomplete_tool_calls(messages)
+        response = await model_with_tools.ainvoke(messages)
+        return {"messages": [response]}
+
+    # Tool execution node using LangGraph prebuilt
+    tool_node = ToolNode(all_tools)
+
+    # Build the StateGraph
+    # Topology: supervisor -> tools_condition -> tools / END
+    #            tools -> question_handler -> supervisor
+    # The question_handler intercepts HITL markers in tool results
+    # and triggers interrupt() for human-in-the-loop questions.
+    workflow = StateGraph(SubagentsState)
+    workflow.add_node("supervisor", supervisor_node)
+    workflow.add_node("tools", tool_node)
+    workflow.add_node("question_handler", question_handler)
+    workflow.set_entry_point("supervisor")
+    workflow.add_conditional_edges(
+        "supervisor",
+        tools_condition,
+        {"tools": "tools", END: END},
+    )
+    workflow.add_edge("tools", "question_handler")
+    workflow.add_edge("question_handler", "supervisor")
+
+    compiled = workflow.compile(
+        name="subagents_workflow",
+        checkpointer=checkpointer,
     )
 
     log.info(
@@ -659,7 +1048,7 @@ def build_subagents_workflow(
         tool_count=len(all_tools),
     )
 
-    return supervisor
+    return compiled
 
 
 # ---------------------------------------------------------------------------
@@ -681,8 +1070,11 @@ class SubagentsWorkflowRunner:
     - How many iterations to perform
     - When to synthesize the final response
 
+    Supports both blocking execution (``run``) and streaming execution
+    (``stream_run``) for real-time TUI progress updates.
+
     Attributes:
-        workflow: The compiled supervisor agent.
+        workflow: The compiled supervisor workflow.
         pattern: The tool pattern being used.
         max_iterations: Maximum fix-test cycles (informational hint).
     """
@@ -692,6 +1084,7 @@ class SubagentsWorkflowRunner:
         model: Any = None,
         pattern: str = "tool_per_agent",
         max_iterations: int = MAX_FIX_ITERATIONS,
+        checkpointer: Any | None = None,
     ):
         """Initialize the Subagents workflow runner.
 
@@ -702,11 +1095,54 @@ class SubagentsWorkflowRunner:
                 the supervisor agent decides the actual iteration count based
                 on the situation, but is guided by the system prompt to not
                 exceed this limit.
+            checkpointer: LangGraph checkpointer for persisting state.
+                Required for interrupt/resume (HITL question) support.
         """
-        self.workflow = build_subagents_workflow(model=model, pattern=pattern)
+        self.workflow = build_subagents_workflow(
+            model=model, pattern=pattern, checkpointer=checkpointer,
+        )
         self.pattern = pattern
         self.max_iterations = max_iterations
+        self._checkpointer = checkpointer
         self._logger = logger.bind(runner="SubagentsWorkflowRunner")
+
+    def _build_initial_state(
+        self,
+        user_request: str,
+        user_id: str = "default",
+        memory_context: str = "",
+    ) -> dict[str, Any]:
+        """Build the initial state for a workflow invocation.
+
+        Args:
+            user_request: The user's coding request.
+            user_id: User identifier for memory isolation.
+            memory_context: Context from long-term memory.
+
+        Returns:
+            Initial state dictionary compatible with SubagentsState.
+        """
+        message_content = user_request
+        if memory_context:
+            message_content = (
+                f"## Memory Context\n{memory_context}\n\n"
+                f"## User Request\n{user_request}"
+            )
+
+        return {
+            "messages": [HumanMessage(content=message_content)],
+            "todos": [],
+            "memory_context": memory_context,
+            "user_id": user_id,
+            "parent_task": None,
+            "subtasks": [],
+            "worker_results": {},
+            "coordination": CoordinationState(),
+            "active_workers": set(),
+            "shared_context": {},
+            "subagent_history": [],
+            "iteration_count": 0,
+        }
 
     async def run(
         self,
@@ -715,7 +1151,7 @@ class SubagentsWorkflowRunner:
         memory_context: str = "",
         config: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Run the Subagents workflow for a user request.
+        """Run the Subagents workflow for a user request (blocking).
 
         The supervisor agent will dynamically decide which subagents
         to call based on the nature of the request.  Complex requests
@@ -738,43 +1174,141 @@ class SubagentsWorkflowRunner:
             pattern=self.pattern,
         )
 
-        # Build the user message with optional memory context
-        message_content = user_request
-        if memory_context:
-            message_content = (
-                f"## Memory Context\n{memory_context}\n\n"
-                f"## User Request\n{user_request}"
-            )
+        initial_state = self._build_initial_state(
+            user_request, user_id, memory_context,
+        )
 
-        # Create initial state compatible with SubagentsState
-        initial_state: dict[str, Any] = {
-            "messages": [HumanMessage(content=message_content)],
-            "todos": [],
-            "memory_context": memory_context,
-            "user_id": user_id,
-            "parent_task": None,
-            "subtasks": [],
-            "worker_results": {},
-            "coordination": CoordinationState(),
-            "active_workers": set(),
-            "shared_context": {},
-            "subagent_history": [],
-            "iteration_count": 0,
-        }
-
-        # Run the supervisor agent
         try:
             final_state = await self.workflow.ainvoke(
                 initial_state,
                 config=config or {},
             )
-
             self._logger.info("workflow_completed")
             return final_state
 
         except Exception as e:
             self._logger.error("workflow_failed", error=str(e))
             raise
+
+    async def stream_run(
+        self,
+        user_request: str,
+        user_id: str = "default",
+        memory_context: str = "",
+        config: dict[str, Any] | None = None,
+    ) -> Any:
+        """Stream the Subagents workflow, yielding node updates.
+
+        Similar to ``run`` but uses ``astream(stream_mode="updates")``
+        to yield progressive node outputs.  When the graph encounters
+        a ``GraphInterrupt`` (from the ``question_handler`` node),
+        the interrupt payload is yielded as a special chunk:
+
+            ``{"__interrupt__": [Interrupt(value=payload, ...)]}``
+
+        The caller (agent_controller) should detect this chunk,
+        render a ``QuestionCard`` in the TUI, wait for the user's
+        answer, and then call ``resume_run()`` to continue.
+
+        Yields:
+            Async generator of chunk dicts.
+        """
+        from langgraph.errors import GraphInterrupt
+
+        self._logger.info(
+            "workflow_stream_started",
+            user_id=user_id,
+            request_length=len(user_request),
+            pattern=self.pattern,
+        )
+
+        initial_state = self._build_initial_state(
+            user_request, user_id, memory_context,
+        )
+
+        # Track whether the interrupt was already yielded as a
+        # regular stream chunk (LangGraph >= 1.0 does this).
+        # If so, skip the exception handler to prevent duplicates.
+        _interrupt_in_stream = False
+
+        try:
+            async for chunk in self.workflow.astream(
+                initial_state,
+                stream_mode="updates",
+                config=config or {},
+            ):
+                if isinstance(chunk, dict) and "__interrupt__" in chunk:
+                    _interrupt_in_stream = True
+                yield chunk
+        except GraphInterrupt as e:
+            # Only yield from the exception if the interrupt was NOT
+            # already included in the stream chunks.  This handles
+            # older LangGraph versions that raise GraphInterrupt
+            # instead of yielding it as a stream chunk.
+            if not _interrupt_in_stream:
+                self._logger.info(
+                    "hitl_interrupt_captured", interrupt_count=len(e.interrupts),
+                )
+                yield {"__interrupt__": e.interrupts}
+
+        self._logger.info("workflow_stream_completed")
+
+    async def resume_run(
+        self,
+        thread_id: str,
+        user_answer: str,
+        config: dict[str, Any] | None = None,
+    ) -> Any:
+        """Resume the workflow after a HITL interrupt.
+
+        After the user responds to a ``QuestionCard``, the TUI
+        controller calls this method with the user's answer.
+        It uses ``Command(resume=user_answer)`` to resume the
+        graph from the interrupted state.
+
+        Args:
+            thread_id: The thread_id used in the original stream_run
+                (same as session_id in agent_controller).
+            user_answer: The user's response to the HITL question.
+            config: Additional LangGraph configuration.
+
+        Yields:
+            Async generator of chunk dicts (same format as stream_run).
+        """
+        from langgraph.types import Command
+        from langgraph.errors import GraphInterrupt
+
+        self._logger.info(
+            "workflow_resume_started",
+            thread_id=thread_id,
+            answer_length=len(str(user_answer)),
+        )
+
+        resume_config = {
+            "configurable": {"thread_id": thread_id},
+            **(config or {}),
+        }
+
+        _interrupt_in_stream = False
+
+        try:
+            async for chunk in self.workflow.astream(
+                Command(resume=user_answer),
+                config=resume_config,
+                stream_mode="updates",
+            ):
+                if isinstance(chunk, dict) and "__interrupt__" in chunk:
+                    _interrupt_in_stream = True
+                yield chunk
+        except GraphInterrupt as e:
+            if not _interrupt_in_stream:
+                self._logger.info(
+                    "hitl_interrupt_captured_resume",
+                    interrupt_count=len(e.interrupts),
+                )
+                yield {"__interrupt__": e.interrupts}
+
+        self._logger.info("workflow_resume_completed")
 
     def get_result(self, state: dict[str, Any]) -> str:
         """Extract the final response from workflow state.

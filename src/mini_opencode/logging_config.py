@@ -1,51 +1,43 @@
 """结构化日志配置
 
-这个模块配置了结构化日志系统，并抑制第三方库的HTTP请求日志输出。
-这对于TUI应用至关重要，因为HTTP日志会干扰终端界面渲染。
+这个模块配置了结构化日志系统，采用白名单模式隔离项目与第三方日志。
 
-日志架构：
-- 控制台：仅 WARNING 及以上，不干扰 TUI
-- 项目级日志隔离：每个项目独立日志目录
-  ~/.mini-opencode/projects/{project_slug}/logs/
-    ├── app_{date}.log    — 通用文件日志，JSON 格式
-    └── agent_{date}.log  — Agent 专属日志，记录 AI 代理详细行为
+日志架构（白名单模式）：
+- 根日志器（root）：WARNING 级别 → 控制台，不接管文件日志
+  → 第三方库 DEBUG/INFO 自动被拦截，无需手动维护黑名单
+- 项目日志器（mini_opencode）：DEBUG 级别 → app_{date}.log（JSON）
+  → 仅项目代码的 DEBUG+ 消息进入文件，不受第三方干扰
+- Agent 日志器（mini_opencode.agent）：DEBUG 级别 → agent_{date}.log（JSON）
+  → AI 代理行为独立记录，不传播到 app 日志
+- 控制台：WARNING+，保护 TUI 界面不受日志干扰
+- 项目级隔离：每个项目独立目录 ~/.mini-opencode/projects/{slug}/logs/
 - 未配置项目时回退到 ~/.mini-opencode/logs/
-- 按日期自动分割，便于追溯和调试
 """
 
 import hashlib
-import json
 import logging
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 import structlog
 
-# 抑制第三方库的HTTP请求日志（会干扰TUI界面）
+# 已知在 INFO+ 级别也产生噪音的第三方库（设置为 WARNING 并禁止传播）
+# 注意：纯 DEBUG 噪音已被 root WARNING 自动拦截，无需在此列出
 SUPPRESSED_LOGGERS = [
-    # HTTP客户端库
+    # HTTP客户端 — INFO 级别也会输出请求详情
     "httpx",
     "httpcore",
     "urllib3",
     "requests",
-    # Qdrant向量数据库客户端
+    # 向量数据库 / AI API 客户端
     "qdrant_client",
-    # OpenAI客户端
     "openai",
     "openai._base_client",
-    # 异步和连接相关
+    # 异步事件循环 / WebSocket 连接噪音
     "asyncio",
     "websockets",
-    "http11",
-    "hpack",
-    # Mem0相关
-    "mem0",
-    "mem0ai",
-    # LangGraph开发服务器文件监听
-    "watchfiles",
-    "watchfiles.main",
 ]
 
 # 全局日志根目录（未配置项目时的默认路径）
@@ -56,6 +48,8 @@ LOG_DIR = LOG_BASE / "logs"
 _current_log_dir: Path = LOG_DIR
 _current_project_slug: str | None = None
 
+# 项目根日志器名称（用于白名单模式）
+PROJECT_LOGGER_NAME = "mini_opencode"
 # Agent 日志器名称（用于 get_agent_logger）
 AGENT_LOGGER_NAME = "mini_opencode.agent"
 
@@ -88,30 +82,6 @@ def _suppress_third_party_logging() -> None:
 
 # 模块加载时执行抑制
 _suppress_third_party_logging()
-
-
-# ---------------------------------------------------------------------------
-# JSON 处理器：将 structlog 事件渲染为 JSON 行
-# ---------------------------------------------------------------------------
-
-def _json_renderer(logger: object, name: str, event_dict: dict) -> str:
-    """将 structlog 事件字典渲染为 JSON 字符串。
-
-    确保每条日志都是合法的单行 JSON，包含 ISO 8601 时间戳。
-    """
-    # 添加时间戳
-    event_dict["timestamp"] = datetime.now(timezone.utc).isoformat()
-    # 确保 event 字段存在
-    if "event" not in event_dict:
-        event_dict["event"] = name
-    try:
-        return json.dumps(event_dict, ensure_ascii=False, default=str)
-    except (TypeError, ValueError):
-        # 降级：用 repr 处理不可序列化的值
-        return json.dumps(
-            {k: repr(v) for k, v in event_dict.items()},
-            ensure_ascii=False,
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -158,7 +128,7 @@ def _create_file_handler(
 
     if json_format:
         formatter = structlog.stdlib.ProcessorFormatter(
-            processor=structlog.processors.JSONRenderer(),
+            processor=structlog.processors.JSONRenderer(ensure_ascii=False),
         )
     else:
         formatter = structlog.stdlib.ProcessorFormatter(
@@ -169,23 +139,17 @@ def _create_file_handler(
 
 
 # ---------------------------------------------------------------------------
-# 配置根日志器
+# 配置根日志器（WARNING 级别，仅控制台输出，不接管文件日志）
 # ---------------------------------------------------------------------------
 
 root_logger = logging.getLogger()
-root_logger.setLevel(logging.DEBUG)  # 允许所有级别到处理器
+root_logger.setLevel(logging.WARNING)
 
 # 移除默认处理器
 for handler in root_logger.handlers[:]:
     root_logger.removeHandler(handler)
 
-# 通用文件日志（JSON 格式，按日期命名）
-try:
-    root_logger.addHandler(_create_file_handler("app", json_format=True))
-except Exception:
-    pass
-
-# 控制台处理器（仅 WARNING 及以上，保护 TUI）
+# 控制台处理器（WARNING+，保护 TUI 不被 DEBUG/INFO 干扰）
 console_handler = logging.StreamHandler()
 console_handler.setLevel(logging.WARNING)
 console_formatter = structlog.stdlib.ProcessorFormatter(
@@ -196,12 +160,27 @@ root_logger.addHandler(console_handler)
 
 
 # ---------------------------------------------------------------------------
+# 项目日志器（白名单核心：仅 mini_opencode.* 的 DEBUG+ 写入 app 文件）
+# ---------------------------------------------------------------------------
+
+project_logger = logging.getLogger(PROJECT_LOGGER_NAME)
+project_logger.setLevel(logging.DEBUG)
+project_logger.propagate = True  # WARNING+ 传播到 root → 控制台可见
+
+# 项目文件日志（JSON 格式，按日期命名）
+try:
+    project_logger.addHandler(_create_file_handler("app", json_format=True))
+except Exception:
+    pass
+
+
+# ---------------------------------------------------------------------------
 # Agent 专属日志器
 # ---------------------------------------------------------------------------
 
 agent_logger = logging.getLogger(AGENT_LOGGER_NAME)
 agent_logger.setLevel(logging.DEBUG)
-agent_logger.propagate = False  # 不传播到根日志器，避免重复
+agent_logger.propagate = False  # 不传播，避免进入 app 日志造成重复
 
 # Agent 文件日志（JSON 格式，按日期命名）
 try:
@@ -247,7 +226,7 @@ def _current_session_id() -> str:
 
 
 def configure_project_log_dir(project_root: str | Path) -> None:
-    """配置项目专属日志目录，替换根日志器和 Agent 日志器的文件处理器。
+    """配置项目专属日志目录，替换项目日志器和 Agent 日志器的文件处理器。
 
     调用后，app 和 agent 日志将写入项目专属目录：
     ~/.mini-opencode/projects/{project_slug}/logs/
@@ -269,8 +248,8 @@ def configure_project_log_dir(project_root: str | Path) -> None:
     _current_project_slug = slug
     _current_log_dir = LOG_BASE / "projects" / slug / "logs"
 
-    # --- 替换 root_logger 的文件处理器 ---
-    _replace_file_handlers(root_logger, "app")
+    # --- 替换 project_logger 的文件处理器 ---
+    _replace_file_handlers(project_logger, "app")
 
     # --- 替换 agent_logger 的文件处理器 ---
     _replace_file_handlers(agent_logger, "agent")

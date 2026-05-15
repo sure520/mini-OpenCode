@@ -44,7 +44,7 @@ class ConsoleApp(App[Any]):
     BINDING_GROUP_TITLE = "System"
     BINDINGS = [
         Binding(
-            "ctrl+c",
+            "ctrl+q",
             "quit",
             "Quit",
             tooltip="Exit application",
