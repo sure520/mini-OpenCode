@@ -9,19 +9,24 @@
   → 仅项目代码的 DEBUG+ 消息进入文件，不受第三方干扰
 - Agent 日志器（mini_opencode.agent）：DEBUG 级别 → agent_{date}.log（JSON）
   → AI 代理行为独立记录，不传播到 app 日志
+- Subagent 日志器（mini_opencode.agent.subagent）：DEBUG 级别 → agent_{date}.log（JSON）
+  → 子智能体内部行为（LLM 调用、工具执行）复用 agent 日志文件
 - 控制台：WARNING+，保护 TUI 界面不受日志干扰
 - 项目级隔离：每个项目独立目录 ~/.mini-opencode/projects/{slug}/logs/
 - 未配置项目时回退到 ~/.mini-opencode/logs/
 """
 
 import hashlib
+import json
 import logging
 import os
 import sys
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 import structlog
+from langchain_core.messages import BaseMessage, message_to_dict
 
 # 已知在 INFO+ 级别也产生噪音的第三方库（设置为 WARNING 并禁止传播）
 # 注意：纯 DEBUG 噪音已被 root WARNING 自动拦截，无需在此列出
@@ -52,6 +57,8 @@ _current_project_slug: str | None = None
 PROJECT_LOGGER_NAME = "mini_opencode"
 # Agent 日志器名称（用于 get_agent_logger）
 AGENT_LOGGER_NAME = "mini_opencode.agent"
+# Subagent 日志器名称（用于 get_subagent_logger）
+SUBAGENT_LOGGER_NAME = "mini_opencode.agent.subagent"
 
 
 def _project_slug(project_root: Path) -> str:
@@ -220,9 +227,99 @@ def get_agent_logger():
     )
 
 
+def get_subagent_logger(subagent_name: str):
+    """获取子智能体专属日志记录器。
+
+    复用 Agent 日志器的 agent_{date}.log 文件，额外绑定 ``subagent``
+    字段以便按子智能体筛选。专用于记录子智能体内部行为：
+    LLM 调用、工具执行、消息流、错误。
+
+    Args:
+        subagent_name: 子智能体名称（planner/coder/tester/debugger/explore）。
+
+    Returns:
+        绑定了 agent + subagent 上下文的结构化日志记录器
+    """
+    return structlog.get_logger(SUBAGENT_LOGGER_NAME).bind(
+        component="subagent",
+        subagent=subagent_name,
+        session_id=_current_session_id(),
+    )
+
+
 def _current_session_id() -> str:
-    """生成当前会话 ID（进程启动时间）。"""
-    return datetime.now().strftime("%Y%m%d_%H%M%S")
+    """生成当前进程的会话 ID（首次调用时生成，后续复用）。
+
+    使用模块级缓存确保同一进程的所有日志条目共享相同的
+    session_id，包括主 agent、子智能体、app 日志。
+    """
+    global _cached_session_id
+    if _cached_session_id is None:
+        _cached_session_id = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return _cached_session_id
+
+
+# 模块级会话 ID 缓存（惰性初始化）
+_cached_session_id: str | None = None
+
+# 子智能体追踪序号（按子智能体名分别计数）
+_subagent_trace_seq: dict[str, int] = {}
+
+
+def _trace_dir() -> Path | None:
+    """返回子智能体追踪文件的存储目录（在 history 目录之下）。
+
+    路径: ~/.mini-opencode/projects/{slug}/history/{session_id}_subagent
+    未配置项目时返回 None。
+    """
+    session_id = _current_session_id()
+    if _current_project_slug is None:
+        return None
+    td = _current_log_dir.parent / "history" / f"{session_id}_subagent"
+    td.mkdir(parents=True, exist_ok=True)
+    return td
+
+
+def save_subagent_trace(
+    subagent_name: str,
+    messages: list[BaseMessage],
+) -> str | None:
+    """保存子智能体的完整 ReAct 执行轨迹到 JSON 文件。
+
+    文件名格式: {session_id}_subagent_{name}_{seq:03d}.json
+    存储目录: ~/.mini-opencode/projects/{slug}/history/
+
+    Args:
+        subagent_name: 子智能体名称 (planner/coder/tester/debugger/explore)
+        messages: 子智能体 ainvoke() 返回的完整 messages 列表
+
+    Returns:
+        写入的文件绝对路径，未配置项目时返回 None
+    """
+    td = _trace_dir()
+    if td is None:
+        return None
+
+    session_id = _current_session_id()
+    seq = _subagent_trace_seq.get(subagent_name, 0) + 1
+    _subagent_trace_seq[subagent_name] = seq
+
+    filename = f"{session_id}_subagent_{subagent_name}_{seq:03d}.json"
+    filepath = td / filename
+
+    data: dict[str, Any] = {
+        "session_id": session_id,
+        "subagent": subagent_name,
+        "call_index": seq,
+        "timestamp": datetime.now().isoformat(),
+        "message_count": len(messages),
+        "messages": [message_to_dict(m) for m in messages],
+    }
+
+    with open(filepath, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+
+    return str(filepath)
 
 
 def configure_project_log_dir(project_root: str | Path) -> None:

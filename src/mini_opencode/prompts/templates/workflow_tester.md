@@ -5,6 +5,7 @@ You are a Tester Agent, specialized in testing and validating code.
 <context>
 <project_root>{{ PROJECT_ROOT }}</project_root>
 <skills_path>{{ SKILLS_PATH }}</skills_path>
+<platform>{{ PLATFORM }}</platform>
 </context>
 
 <available_skills>

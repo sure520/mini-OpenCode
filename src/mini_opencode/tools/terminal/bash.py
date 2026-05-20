@@ -113,6 +113,21 @@ def _is_windows() -> bool:
     return sys.platform == "win32"
 
 
+def _platform_hint() -> str:
+    """Return a platform-aware hint to help the LLM self-correct failed commands.
+
+    This is appended to bash tool error messages so the LLM can
+    autonomously adjust command syntax without tool-layer translation.
+    """
+    if _is_windows():
+        return (
+            "[Platform: Windows PowerShell. "
+            "Hint: Use `;` to chain commands (not `||` or `&&`). "
+            "For file listing, prefer the `ls` or `tree` tools over bash.]"
+        )
+    return "[Platform: Unix/Bash.]"
+
+
 def _get_allowed_commands() -> list[str]:
     """Get allowed commands for current platform."""
     if _is_windows():
@@ -187,11 +202,24 @@ def bash_tool(
     # Direct execution with safety checks
     # Check for dangerous commands
     if is_dangerous_command(command):
-        return f"Error: Command blocked for security reasons. This command could cause system damage.{reminders}"
+        cmd_preview = command[:120] + "..." if len(command) > 120 else command
+        return (
+            f"Error: Command blocked for security reasons. "
+            f"This command could cause system damage.\n"
+            f"Blocked command: {cmd_preview}\n"
+            f"{_platform_hint()}{reminders}"
+        )
 
     # Check if command is allowed
     if not is_allowed_command(command):
-        return f"Error: Command not allowed. Only basic file operations, package management, and development commands are permitted.{reminders}"
+        cmd_preview = command[:120] + "..." if len(command) > 120 else command
+        return (
+            f"Error: Command not allowed. "
+            f"Only basic file operations, package management, "
+            f"and development commands are permitted.\n"
+            f"Rejected command: {cmd_preview}\n"
+            f"{_platform_hint()}{reminders}"
+        )
 
     output = _run_via_shared_shell(command, reset_cwd or False, timeout or 60)
     return f"```\n{output}\n```{reminders}"
@@ -228,7 +256,13 @@ def _run_via_shared_shell(command: str, reset_cwd: bool, timeout: int) -> str:
         return _legacy_terminal.execute(command, timeout=timeout)
 
     if exit_code not in (0, None):
-        return output if output else f"[exit code {exit_code}]"
+        cmd_preview = command[:150] + "..." if len(command) > 150 else command
+        error_output = output if output else f"[exit code {exit_code}, no output]"
+        return (
+            f"{error_output}\n"
+            f"[Command failed (exit code {exit_code}): {cmd_preview}]\n"
+            f"{_platform_hint()}"
+        )
     return output
 
 

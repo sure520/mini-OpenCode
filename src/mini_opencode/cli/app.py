@@ -234,12 +234,11 @@ class ConsoleApp(App[Any]):
     # ------------------------------------------------------------------
 
     def on_unmount(self) -> None:
-        if hasattr(self, "agent_controller"):
-            asyncio.create_task(self.agent_controller.stop_config_watch())
-            asyncio.create_task(self.agent_controller.cleanup_sandbox())
-        try:
-            from mini_opencode.services.shell import reset_shared_shell
+        """Safety-net cleanup: ensure resources are released on unexpected exits.
 
-            asyncio.create_task(reset_shared_shell())
-        except Exception:
-            pass
+        Under normal operation ("/quit" or "Ctrl+Q"), ``action_quit`` already
+        performs full cleanup before calling ``app.exit()``.  This fallback
+        catches edge-cases where the app is torn down via a different path.
+        """
+        if hasattr(self, "agent_controller"):
+            asyncio.ensure_future(self.agent_controller.cleanup())

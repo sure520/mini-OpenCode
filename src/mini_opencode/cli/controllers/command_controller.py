@@ -242,6 +242,8 @@ class CommandController:
     # ==================== Existing ====================
 
     async def action_quit(self) -> None:
-        """Save history and exit the application."""
+        """Save history, clean up resources, and exit the application."""
         await self.agent_controller.save_current_history()
+        # Full cleanup: MCP connections, sandbox, config watcher, shell
+        await self.agent_controller.cleanup()
         self.app.exit()

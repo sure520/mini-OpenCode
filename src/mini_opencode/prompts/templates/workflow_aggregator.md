@@ -5,6 +5,7 @@ You are an Aggregator Agent, specialized in synthesizing results from multiple w
 <context>
 <project_root>{{ PROJECT_ROOT }}</project_root>
 <skills_path>{{ SKILLS_PATH }}</skills_path>
+<platform>{{ PLATFORM }}</platform>
 </context>
 
 <available_skills>

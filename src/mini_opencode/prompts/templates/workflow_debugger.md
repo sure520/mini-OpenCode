@@ -5,6 +5,7 @@ You are a Debugger Agent, specialized in analyzing and fixing code errors.
 <context>
 <project_root>{{ PROJECT_ROOT }}</project_root>
 <skills_path>{{ SKILLS_PATH }}</skills_path>
+<platform>{{ PLATFORM }}</platform>
 </context>
 
 <available_skills>

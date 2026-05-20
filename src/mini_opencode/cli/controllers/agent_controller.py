@@ -511,13 +511,23 @@ class AgentController:
     async def _handle_subagents_input(self, user_message: HumanMessage) -> None:
         """Handle input in subagents mode (Supervisor-Worker) with HITL support.
 
-        Uses streaming execution to provide real-time progress updates
-        to the TUI.  When the supervisor encounters a ``GraphInterrupt``
-        (from the ``question_handler`` node), the flow is:
+        Uses ``stream_mode=["messages", "updates"]`` dual-stream to
+        provide both token-by-token AI output and node-completion events.
 
-        1. Stream normal updates until interrupt is detected
+        Streaming strategy (mirrors ``_handle_single_agent_input``):
+
+        - **messages** events: ``AIMessageChunk`` tokens are rendered
+          in real-time via ``MarkdownStream`` so the user sees the
+          supervisor's thinking as it happens.
+        - **updates** events: Complete node outputs are processed for
+          progress display (subagent calls), tool-call extraction,
+          and final-state tracking.  The ``streaming_ai_shown`` flag
+          prevents duplicate content display.
+
+        HITL flow:
+        1. Stream until interrupt is detected in an ``updates`` chunk
         2. Render a ``QuestionCard`` in the TUI
-        3. Wait for the user to answer (via ``QuestionCard.Answered``)
+        3. Wait for the user to answer
         4. Resume the workflow with ``Command(resume=answer)``
         5. Continue streaming (supports multi-round questions)
         """
@@ -567,8 +577,16 @@ class AgentController:
         # When an interrupt is encountered, we render a QuestionCard,
         #   wait for the user's answer, then start a new resume_run()
         #   iteration in the next loop cycle.
-        current_stream: AsyncIterator[dict[str, Any]] | None = None
+        current_stream: AsyncIterator[tuple[str, Any]] | None = None
         resume_answer: str | None = None
+        # Track whether the streaming phase already rendered AI
+        # content for the current node.  Prevents the updates phase
+        # from creating a duplicate content block.
+        streaming_ai_shown: bool = False
+        # Track whether ANY AI content was ever streamed during the
+        # entire workflow run.  Used to decide whether get_result()
+        # should display a final response or skip it.
+        ever_streamed_ai: bool = False
 
         try:
             while True:
@@ -594,22 +612,53 @@ class AgentController:
 
                 # Iterate over the current stream
                 hit_interrupt = False
-                async for chunk in current_stream:
+                async for event_type, chunk in current_stream:
                     if self._cancelled:
                         break
 
-                    if isinstance(chunk, dict) and "__interrupt__" in chunk:
-                        # HITL interrupt → render QuestionCard
-                        answer = await self._handle_hitl_interrupt(chunk, conv)
-                        if self._cancelled or answer is None:
-                            break
+                    await asyncio.sleep(0)
 
-                        # Prepare next iteration: resume with the answer
-                        resume_answer = answer
-                        hit_interrupt = True
-                        break  # Exit inner loop; outer loop continues
+                    if event_type == "messages":
+                        # Token-by-token streaming from the LLM
+                        message_chunk, _ = chunk
+                        if isinstance(message_chunk, AIMessageChunk):
+                            streaming_ai_shown = True
+                            ever_streamed_ai = True
+                            incremental_text = message_chunk.content or ""
+                            if incremental_text:
+                                # First chunk creates the block;
+                                # subsequent chunks stream into it.
+                                if not self._current_ai_message:
+                                    self._current_ai_message = message_chunk
+                                    conv.add_agent_response(incremental_text)
+                                else:
+                                    self._current_ai_message += message_chunk
+                                    await conv.stream_agent_chunk(incremental_text)
 
-                    final_state = self._process_stream_chunk(chunk, conv)
+                    elif event_type == "updates":
+                        # Complete node output – only process progress
+                        # display and state tracking.  AI content was
+                        # already rendered by the messages phase above.
+                        self._current_ai_message = None
+
+                        if isinstance(chunk, dict) and "__interrupt__" in chunk:
+                            # HITL interrupt → render QuestionCard
+                            answer = await self._handle_hitl_interrupt(chunk, conv)
+                            if self._cancelled or answer is None:
+                                break
+
+                            # Prepare next iteration
+                            resume_answer = answer
+                            hit_interrupt = True
+                            break  # Exit inner loop
+
+                        # Process progress display and state tracking.
+                        # AI content is NEVER re-displayed here.
+                        final_state = self._process_updates_chunk(
+                            chunk, conv,
+                        )
+                        # Reset for the next node
+                        streaming_ai_shown = False
 
                 if self._cancelled:
                     break
@@ -634,20 +683,36 @@ class AgentController:
             return
 
         # Extract and display final result
-        if final_state and not self._cancelled:
+        # If the messages phase ever streamed AI content, the
+        # supervisor's final response is already visible in the
+        # chat – do NOT call add_agent_response again.
+        # Only display via get_result() as a fallback when no
+        # streaming ever occurred.
+        if not ever_streamed_ai and final_state and not self._cancelled:
             result_text = self._subagents_runner.get_result(final_state)
-            conv.add_agent_response(result_text)
-        elif not self._cancelled:
+            if result_text:
+                conv.add_agent_response(result_text)
+        elif not self._cancelled and not final_state:
             conv.add_agent_response(
                 "Subagents completed but no final response was generated."
             )
 
-    def _process_stream_chunk(
+    def _process_updates_chunk(
         self,
         chunk: dict[str, Any],
         conv: ToadConversation,
     ) -> dict[str, Any] | None:
-        """Process a single streaming chunk and return node_output."""
+        """Process an updates chunk for progress display and state tracking.
+
+        AI content is NEVER displayed here – it has already been
+        rendered by the ``messages`` streaming phase.  This method
+        only handles:
+
+        1. Progress display (subagent calls, tool results)
+        2. Tool-call extraction (for subagent dispatch info)
+        3. PlanView / WorkflowView sidebar updates
+        4. Final-state tracking
+        """
         for node_name, node_output in chunk.items():
             if node_output is None:
                 continue
@@ -669,12 +734,16 @@ class AgentController:
             if node_name == "supervisor":
                 messages = node_output.get("messages", [])
                 for msg in messages:
-                    if isinstance(msg, AIMessage) and msg.tool_calls:
-                        for tc in msg.tool_calls:
-                            subagent_name = tc["name"]
-                            conv.add_shell_result(
-                                f"  [supervisor] calling: {subagent_name}"
-                            )
+                    if isinstance(msg, AIMessage):
+                        # AI content was already streamed via messages
+                        # events – do NOT call add_agent_response here.
+                        # Only extract tool-call dispatch info.
+                        if msg.tool_calls:
+                            for tc in msg.tool_calls:
+                                subagent_name = tc["name"]
+                                conv.add_shell_result(
+                                    f"  [supervisor] calling: {subagent_name}"
+                                )
             elif node_name == "tools":
                 conv.add_shell_result("  [tools] subagent completed")
             elif node_name == "question_handler":
@@ -1257,3 +1326,32 @@ class AgentController:
                 await self._checkpointer.conn.close()
             except Exception:
                 pass
+
+    async def cleanup(self) -> None:
+        """Perform full cleanup of all resources before shutdown.
+
+        Called by ``action_quit`` before calling ``app.exit()`` to ensure
+        all async resources (MCP connections, sandbox, config watcher,
+        checkpointer, tiered memory) are properly released before the
+        event loop begins shutdown.  This prevents threads in the default
+        executor from blocking indefinitely.
+        """
+        self._log.info("full_cleanup_started")
+
+        # 1. Stop config file watcher (MCP hot-reload)
+        await self.stop_config_watch()
+
+        # 2. Close MCP client connections
+        await self._mcp_manager.close()
+
+        # 3. Clean up sandbox (Docker containers) and checkpointer DB
+        await self.cleanup_sandbox()
+
+        # 4. Reset shared shell
+        try:
+            from mini_opencode.services.shell import reset_shared_shell
+            await reset_shared_shell()
+        except Exception as e:
+            self._log.warning("shell_reset_failed", error=str(e))
+
+        self._log.info("full_cleanup_complete")

@@ -113,6 +113,7 @@ from langchain_core.tools import BaseTool, tool
 from langgraph.graph import END, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from langgraph.types import interrupt
+from langgraph.config import get_stream_writer
 
 from mini_opencode.agents.middleware.message_validation import fix_incomplete_tool_calls
 from mini_opencode.agents.state import MultiAgentState
@@ -136,6 +137,17 @@ from mini_opencode.tools import (
 )
 
 logger = structlog.get_logger()
+
+
+# 子智能体执行轨迹保存（按需局部导入以保持模块加载干净）
+_save_subagent_trace = None  # type: ignore[assignment]
+
+def _ensure_trace_saver():
+    """延迟导入 save_subagent_trace，避免模块级循环依赖。"""
+    global _save_subagent_trace
+    if _save_subagent_trace is None:
+        from mini_opencode.logging_config import save_subagent_trace as _func
+        _save_subagent_trace = _func
 
 
 # ---------------------------------------------------------------------------
@@ -175,6 +187,34 @@ MAX_FIX_ITERATIONS = 3
 #   )
 
 
+def _get_platform_info() -> str:
+    """Generate a platform description for injection into system prompts.
+
+    The returned string describes the current OS and shell so the LLM can
+    generate platform-appropriate commands from the start, rather than
+    relying on trial-and-error or tool-layer translation.
+    """
+    import sys as _sys
+
+    if _sys.platform == "win32":
+        return (
+            "You are running on **Windows** with **PowerShell** as the default shell.\n"
+            "Commands MUST use PowerShell syntax:\n"
+            "- Use `;` to chain commands (NOT `&&` or `||`)\n"
+            "- Use `Get-ChildItem` or `ls` for directory listing\n"
+            "- Use `Select-String` or `findstr` for text search\n"
+            "- Use `Get-Content` or `cat` for reading files\n"
+            "- Use `Test-Path` to check if files/directories exist\n"
+            "- For conditional fallback, use: `cmd1; if ($LASTEXITCODE -ne 0) { cmd2 }`"
+        )
+    return (
+        "You are running on **Linux/macOS** with **Bash** as the default shell.\n"
+        "Commands use standard Unix/Bash syntax:\n"
+        "- Use `&&` and `||` to chain commands with conditional logic\n"
+        "- Use `ls`, `cat`, `grep`, `find` for file operations"
+    )
+
+
 def _load_system_prompt(
     template_name: str,
     project_root: str | None = None,
@@ -212,6 +252,7 @@ def _load_system_prompt(
         PROJECT_ROOT=root,
         SKILLS_PATH=str(skills_dir.absolute()),
         SKILLS_LIST=skills_list,
+        PLATFORM=_get_platform_info(),
         MEMORY_CONTEXT=memory_context,
     )
 
@@ -237,6 +278,9 @@ def _build_subagent_graph(
         agent_node (LLM call) -> tools_condition -> tool_node / END
         tool_node -> agent_node
 
+    Each subagent's internal behavior (LLM calls, tool execution, errors)
+    is logged via ``get_subagent_logger`` to the agent log file.
+
     Args:
         model: Language model to bind tools to.
         tools: List of tools available to this subagent.
@@ -246,8 +290,14 @@ def _build_subagent_graph(
     Returns:
         Compiled LangGraph subagent ready for invocation.
     """
-    subagent_log = logger.bind(component="subagent_graph", name=name)
-    subagent_log.info("building_subagent_graph", tool_count=len(tools))
+    from mini_opencode.logging_config import get_subagent_logger
+
+    # Main app logger for graph build events
+    graph_log = logger.bind(component="subagent_graph", name=name)
+    graph_log.info("building_subagent_graph", tool_count=len(tools))
+
+    # Subagent behavioral logger → agent_{date}.log
+    subagent_log = get_subagent_logger(name.replace("_subagent", ""))
 
     graph = StateGraph(MessagesState)
 
@@ -259,15 +309,83 @@ def _build_subagent_graph(
         messages = [SystemMessage(content=system_prompt), *state["messages"]]
         # Fix incomplete tool_call sequences before sending to the LLM.
         messages = fix_incomplete_tool_calls(messages)
+
+        subagent_log.debug(
+            "agent_node_llm_invoke",
+            message_count=len(messages),
+        )
+
         response = await model_with_tools.ainvoke(messages)
+
+        # Log tool calls if the LLM decided to use tools
+        tool_calls = getattr(response, "tool_calls", None) or []
+        if tool_calls:
+            tool_names = [tc.get("name", "unknown") for tc in tool_calls]
+            subagent_log.info(
+                "agent_node_tool_calls",
+                tools=tool_names,
+                tool_count=len(tool_calls),
+            )
+        else:
+            content_len = len(str(response.content)) if response.content else 0
+            subagent_log.debug(
+                "agent_node_response",
+                content_length=content_len,
+            )
+
         return {"messages": [response]}
 
-    # Tool execution node using LangGraph prebuilt
-    tool_node = ToolNode(tools)
+    # Tool execution node wrapped with logging
+    raw_tool_node = ToolNode(tools)
+
+    async def logging_tool_node(state: dict[str, Any]) -> dict[str, Any]:
+        """Execute tools with logging of start/completion."""
+        messages = state.get("messages", [])
+        last_msg = messages[-1] if messages else None
+
+        # Log tool execution start
+        if last_msg and hasattr(last_msg, "tool_calls"):
+            for tc in last_msg.tool_calls:
+                tool_name = tc.get("name", "unknown")
+                args = tc.get("args", {})
+                # Truncate long args for readability
+                args_preview = {
+                    k: (str(v)[:100] if isinstance(v, str) and len(str(v)) > 100 else v)
+                    for k, v in args.items()
+                }
+                subagent_log.info(
+                    "tool_executing",
+                    tool=tool_name,
+                    args=args_preview,
+                )
+
+        try:
+            result = await raw_tool_node.ainvoke(state)
+        except Exception as e:
+            subagent_log.error(
+                "tool_execution_failed",
+                error=str(e),
+            )
+            raise
+
+        # Log tool results
+        result_messages = result.get("messages", [])
+        for msg in result_messages:
+            if isinstance(msg, ToolMessage):
+                content_str = str(msg.content)
+                content_preview = content_str[:200]
+                subagent_log.info(
+                    "tool_completed",
+                    tool=msg.name,
+                    result_length=len(content_str),
+                    result_preview=content_preview,
+                )
+
+        return result
 
     # Define graph topology
     graph.add_node("agent", agent_node)
-    graph.add_node("tools", tool_node)
+    graph.add_node("tools", logging_tool_node)
     graph.set_entry_point("agent")
     graph.add_conditional_edges(
         "agent",
@@ -277,7 +395,7 @@ def _build_subagent_graph(
     graph.add_edge("tools", "agent")
 
     compiled = graph.compile(name=name)
-    subagent_log.info("subagent_graph_built")
+    graph_log.info("subagent_graph_built")
     return compiled
 
 
@@ -571,7 +689,11 @@ def create_subagent_tools(model: Any = None) -> list[BaseTool]:
         try:
             result = await planner_agent.ainvoke(
                 {"messages": [HumanMessage(content=query)]},
+                config={"recursion_limit": 50},
             )
+            _ensure_trace_saver()
+            if _save_subagent_trace:
+                _save_subagent_trace("planner", result["messages"])
             output = str(result["messages"][-1].content)
             log.info("planner_completed", output_length=len(str(output)))
             return str(output)
@@ -616,7 +738,11 @@ def create_subagent_tools(model: Any = None) -> list[BaseTool]:
         try:
             result = await explore_agent.ainvoke(
                 {"messages": [HumanMessage(content=query)]},
+                config={"recursion_limit": 50},
             )
+            _ensure_trace_saver()
+            if _save_subagent_trace:
+                _save_subagent_trace("explore", result["messages"])
             output = str(result["messages"][-1].content)
             log.info("explore_completed", output_length=len(str(output)))
             return str(output)
@@ -661,7 +787,11 @@ def create_subagent_tools(model: Any = None) -> list[BaseTool]:
         try:
             result = await coder_agent.ainvoke(
                 {"messages": [HumanMessage(content=query)]},
+                config={"recursion_limit": 50},
             )
+            _ensure_trace_saver()
+            if _save_subagent_trace:
+                _save_subagent_trace("coder", result["messages"])
             output = str(result["messages"][-1].content)
             log.info("coder_completed", output_length=len(str(output)))
             return str(output)
@@ -703,7 +833,11 @@ def create_subagent_tools(model: Any = None) -> list[BaseTool]:
         try:
             result = await tester_agent.ainvoke(
                 {"messages": [HumanMessage(content=query)]},
+                config={"recursion_limit": 50},
             )
+            _ensure_trace_saver()
+            if _save_subagent_trace:
+                _save_subagent_trace("tester", result["messages"])
             output = str(result["messages"][-1].content)
             log.info("tester_completed", output_length=len(str(output)))
             return str(output)
@@ -745,7 +879,11 @@ def create_subagent_tools(model: Any = None) -> list[BaseTool]:
         try:
             result = await debugger_agent.ainvoke(
                 {"messages": [HumanMessage(content=query)]},
+                config={"recursion_limit": 50},
             )
+            _ensure_trace_saver()
+            if _save_subagent_trace:
+                _save_subagent_trace("debugger", result["messages"])
             output = str(result["messages"][-1].content)
             log.info("debugger_completed", output_length=len(str(output)))
             return str(output)
@@ -795,6 +933,17 @@ AGENT_DESCRIPTIONS: dict[str, str] = {
     "coder": "Generate code, create files, implement features, modify existing code",
     "tester": "Run tests, validate code changes, verify implementations",
     "debugger": "Analyze errors, fix bugs, debug failing tests, repair code",
+}
+
+# Per-agent recursion limits to prevent infinite exploration loops.
+# Each agent+tools round consumes 2 graph transitions;
+# a limit of 10 allows up to ~5 tool-calling rounds.
+AGENT_RECURSION_LIMITS: dict[str, int] = {
+    "planner": 15,
+    "explore": 10,
+    "coder": 20,
+    "tester": 15,
+    "debugger": 20,
 }
 
 
@@ -918,9 +1067,14 @@ def create_dispatch_tools(model: Any = None) -> list[BaseTool]:
             )
 
         try:
+            recursion_limit = AGENT_RECURSION_LIMITS.get(agent_name.value, 50)
             result = await agent.ainvoke(
                 {"messages": [HumanMessage(content=description)]},
+                config={"recursion_limit": recursion_limit},
             )
+            _ensure_trace_saver()
+            if _save_subagent_trace:
+                _save_subagent_trace(agent_name.value, result["messages"])
             output = str(result["messages"][-1].content)
             log.info("subagent_completed", agent=agent_name.value)
             return str(output)
@@ -1197,21 +1351,32 @@ class SubagentsWorkflowRunner:
         memory_context: str = "",
         config: dict[str, Any] | None = None,
     ) -> Any:
-        """Stream the Subagents workflow, yielding node updates.
+        """Stream the Subagents workflow, yielding events.
 
-        Similar to ``run`` but uses ``astream(stream_mode="updates")``
-        to yield progressive node outputs.  When the graph encounters
-        a ``GraphInterrupt`` (from the ``question_handler`` node),
-        the interrupt payload is yielded as a special chunk:
+        Uses ``astream(stream_mode=["messages", "updates"])`` to provide
+        both token-by-token AI output (``messages`` events) and complete
+        node outputs (``updates`` events).
 
-            ``{"__interrupt__": [Interrupt(value=payload, ...)]}``
+        Yields tuples of ``(event_type, chunk)`` where:
+
+        - ``("messages", (AIMessageChunk, metadata))`` — streaming token
+          chunks from the LLM, suitable for real-time display.
+        - ``("updates", {node_name: node_output})`` — complete node
+          outputs (same format as the old ``stream_mode="updates"``),
+          used for progress display and tool-call extraction.
+
+        When the graph encounters a ``GraphInterrupt`` (from the
+        ``question_handler`` node), the interrupt payload is yielded
+        as a special ``updates`` chunk:
+
+            ``("updates", {"__interrupt__": [Interrupt(value=payload, ...)]})``
 
         The caller (agent_controller) should detect this chunk,
         render a ``QuestionCard`` in the TUI, wait for the user's
         answer, and then call ``resume_run()`` to continue.
 
         Yields:
-            Async generator of chunk dicts.
+            Async generator of ``(event_type, chunk)`` tuples.
         """
         from langgraph.errors import GraphInterrupt
 
@@ -1232,24 +1397,20 @@ class SubagentsWorkflowRunner:
         _interrupt_in_stream = False
 
         try:
-            async for chunk in self.workflow.astream(
+            async for event_type, chunk in self.workflow.astream(
                 initial_state,
-                stream_mode="updates",
+                stream_mode=["messages", "updates"],
                 config=config or {},
             ):
-                if isinstance(chunk, dict) and "__interrupt__" in chunk:
+                if event_type == "updates" and isinstance(chunk, dict) and "__interrupt__" in chunk:
                     _interrupt_in_stream = True
-                yield chunk
+                yield (event_type, chunk)
         except GraphInterrupt as e:
-            # Only yield from the exception if the interrupt was NOT
-            # already included in the stream chunks.  This handles
-            # older LangGraph versions that raise GraphInterrupt
-            # instead of yielding it as a stream chunk.
             if not _interrupt_in_stream:
                 self._logger.info(
                     "hitl_interrupt_captured", interrupt_count=len(e.interrupts),
                 )
-                yield {"__interrupt__": e.interrupts}
+                yield ("updates", {"__interrupt__": e.interrupts})
 
         self._logger.info("workflow_stream_completed")
 
@@ -1266,6 +1427,9 @@ class SubagentsWorkflowRunner:
         It uses ``Command(resume=user_answer)`` to resume the
         graph from the interrupted state.
 
+        Yields the same ``(event_type, chunk)`` tuples as
+        ``stream_run`` (``messages`` + ``updates`` dual-stream).
+
         Args:
             thread_id: The thread_id used in the original stream_run
                 (same as session_id in agent_controller).
@@ -1273,7 +1437,7 @@ class SubagentsWorkflowRunner:
             config: Additional LangGraph configuration.
 
         Yields:
-            Async generator of chunk dicts (same format as stream_run).
+            Async generator of ``(event_type, chunk)`` tuples.
         """
         from langgraph.types import Command
         from langgraph.errors import GraphInterrupt
@@ -1292,21 +1456,21 @@ class SubagentsWorkflowRunner:
         _interrupt_in_stream = False
 
         try:
-            async for chunk in self.workflow.astream(
+            async for event_type, chunk in self.workflow.astream(
                 Command(resume=user_answer),
                 config=resume_config,
-                stream_mode="updates",
+                stream_mode=["messages", "updates"],
             ):
-                if isinstance(chunk, dict) and "__interrupt__" in chunk:
+                if event_type == "updates" and isinstance(chunk, dict) and "__interrupt__" in chunk:
                     _interrupt_in_stream = True
-                yield chunk
+                yield (event_type, chunk)
         except GraphInterrupt as e:
             if not _interrupt_in_stream:
                 self._logger.info(
                     "hitl_interrupt_captured_resume",
                     interrupt_count=len(e.interrupts),
                 )
-                yield {"__interrupt__": e.interrupts}
+                yield ("updates", {"__interrupt__": e.interrupts})
 
         self._logger.info("workflow_resume_completed")
 

@@ -9,6 +9,7 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from mini_opencode import project
 from mini_opencode.agents.middleware import MemoryMiddleware
+from mini_opencode.agents.subagents_workflow import _get_platform_info
 from mini_opencode.config import get_config_section
 from mini_opencode.logging_config import get_agent_logger
 from mini_opencode.models import init_chat_model
@@ -128,6 +129,7 @@ def create_coding_agent(
         PROJECT_ROOT=project.root_dir,
         SKILLS_PATH=str(skills_dir.absolute()),
         SKILLS_LIST=skills_list_str,
+        PLATFORM=_get_platform_info(),
         MEMORY_CONTEXT='',
     )
 

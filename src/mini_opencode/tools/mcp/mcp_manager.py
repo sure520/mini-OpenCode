@@ -282,6 +282,28 @@ class MCPToolManager:
         except Exception:
             pass  # 指标记录不应影响工具执行
 
+    async def close(self) -> None:
+        """彻底关闭 MCP 工具管理器，释放所有资源。
+
+        执行顺序：
+        1. 停止配置文件监听
+        2. 取消 watch task
+        3. 清空工具和回调列表
+        4. 关闭安全治理器审计日志
+        """
+        # 先停止监听
+        await self.stop_watching()
+
+        # 清空工具列表，释放引用
+        self._tools.clear()
+        self._callbacks.clear()
+
+        # 释放 MCP 客户端引用（其内部 session 已由上下文管理器关闭）
+        self._client = None
+
+        # 释放安全治理器引用
+        self._governor = None
+
     async def __aenter__(self) -> "MCPToolManager":
         """异步上下文管理器入口。"""
         await self.load_tools()
@@ -289,7 +311,7 @@ class MCPToolManager:
 
     async def __aexit__(self, exc_type, exc_val, exc_tb) -> None:
         """异步上下文管理器出口。"""
-        await self.stop_watching()
+        await self.close()
 
 
 # 全局 MCP 工具管理器实例
