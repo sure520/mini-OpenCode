@@ -144,9 +144,9 @@ class MainScreen(Screen):
         conv = self.query_one("#toad-conversation", ToadConversation)
         conv.focus_prompt()
 
-    @on(ToadConversation.UserSubmitted)
+    @on(ToadPrompt.Submitted)
     async def _on_user_submitted(
-        self, event: ToadConversation.UserSubmitted
+        self, event: ToadPrompt.Submitted
     ) -> None:
         app = self.app
         if app.is_generating:
@@ -170,8 +170,8 @@ class MainScreen(Screen):
         )
         app._current_worker = worker
 
-    @on(ToadConversation.StopRequested)
-    def _on_stop_requested(self, event: ToadConversation.StopRequested) -> None:
+    @on(ToadPrompt.StopRequested)
+    def _on_stop_requested(self, event: ToadPrompt.StopRequested) -> None:
         app = self.app
         worker = getattr(app, "_current_worker", None)
         if worker and not worker.is_finished:

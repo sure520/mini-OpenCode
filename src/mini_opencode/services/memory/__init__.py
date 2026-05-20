@@ -27,6 +27,7 @@ Example usage:
     manager.apply_feedback(memory_id, FeedbackSignal.THUMBS_UP)
 """
 
+from ._mem0_utils import init_mem0_client
 from .decay import (
     DecayCalculator,
     calculate_access_boost,

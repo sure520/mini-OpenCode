@@ -12,7 +12,7 @@ from .toad import (
 )
 
 # Legacy components kept for backward compat with tests
-from .chat import ChatInput, ChatView, MessageListView
+from .chat import ChatInput
 from .editor import CodeView, EditorTabs
 from .terminal import ResizeGrip, SuggestionView, TerminalView
 from .todo import TodoListView
@@ -31,10 +31,8 @@ __all__ = [
     "ToolCallBlock",
     "UserInputBlock",
     # Legacy
-    "ChatView",
     "ChatInput",
     "CodeView",
-    "MessageListView",
     "EditorTabs",
     "ResizeGrip",
     "TerminalView",

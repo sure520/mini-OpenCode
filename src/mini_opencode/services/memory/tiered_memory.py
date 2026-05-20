@@ -273,27 +273,9 @@ class TieredMemoryManager:
     def _init_mem0(self) -> None:
         """Initialize Mem0 client."""
         try:
-            from mem0 import Memory
+            from mini_opencode.services.memory._mem0_utils import init_mem0_client  # noqa: PLC0415
 
-            from mini_opencode.config import get_config_section
-
-            mem0_config = get_config_section(["memory", "config"])
-            if mem0_config and isinstance(mem0_config, dict):
-                # Check if graph_store (neo4j) is configured but dependency is missing
-                graph_store = mem0_config.get("graph_store")
-                if graph_store and graph_store.get("provider") == "neo4j":
-                    try:
-                        import langchain_neo4j  # noqa: F401
-                    except ImportError:
-                        logger.warning(
-                            "mem0 graph_store (neo4j) configured but langchain-neo4j not installed, "
-                            "disabling graph_store. Install with: pip install langchain-neo4j"
-                        )
-                        mem0_config = {k: v for k, v in mem0_config.items() if k != "graph_store"}
-
-                self._mem0 = Memory.from_config(config_dict=mem0_config)
-            else:
-                self._mem0 = Memory()
+            self._mem0 = init_mem0_client()
         except ImportError as e:
             logger.warning("mem0ai not installed, long-term memory disabled", error=str(e))
             self._mem0_enabled = False
@@ -400,7 +382,7 @@ class TieredMemoryManager:
 
         try:
             # Store in Mem0
-            loop = asyncio.get_event_loop()
+            loop = asyncio.get_running_loop()
             mem = self._mem0
             assert mem is not None
 
@@ -466,7 +448,7 @@ class TieredMemoryManager:
         start_time = time.monotonic()
 
         try:
-            loop = asyncio.get_event_loop()
+            loop = asyncio.get_running_loop()
             mem = self._mem0
             assert mem is not None
 

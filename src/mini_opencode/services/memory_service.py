@@ -7,6 +7,7 @@ import structlog
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 
 from mini_opencode.config import get_config_section
+from mini_opencode.services.memory._mem0_utils import init_mem0_client
 
 logger = structlog.get_logger()
 
@@ -33,26 +34,7 @@ class MemoryService:
 
         if enabled:
             try:
-                from mem0 import Memory
-
-                # Load Mem0 configuration from config if available
-                mem0_config = get_config_section(['memory', 'config'])
-                if mem0_config and isinstance(mem0_config, dict):
-                    # Check if graph_store (neo4j) is configured but dependency is missing
-                    graph_store = mem0_config.get('graph_store')
-                    if graph_store and graph_store.get('provider') == 'neo4j':
-                        try:
-                            import langchain_neo4j  # noqa: F401
-                        except ImportError:
-                            logger.warning(
-                                'mem0 graph_store (neo4j) configured but langchain-neo4j not installed, '
-                                'disabling graph_store. Install with: pip install langchain-neo4j'
-                            )
-                            mem0_config = {k: v for k, v in mem0_config.items() if k != 'graph_store'}
-
-                    self._memory = Memory.from_config(config_dict=mem0_config)
-                else:
-                    self._memory = Memory()
+                self._memory = init_mem0_client()
 
                 # Load search limit from config
                 limit = get_config_section(['memory', 'search_limit'])
@@ -91,7 +73,7 @@ class MemoryService:
 
         try:
             # Run synchronous Mem0 operation in thread pool
-            loop = asyncio.get_event_loop()
+            loop = asyncio.get_running_loop()
             mem = self._memory
             assert mem is not None  # Guaranteed by is_enabled check
             result = await loop.run_in_executor(
@@ -164,7 +146,7 @@ class MemoryService:
 
         try:
             limit = limit or self._search_limit
-            loop = asyncio.get_event_loop()
+            loop = asyncio.get_running_loop()
             mem = self._memory
             assert mem is not None  # Guaranteed by is_enabled check
             result = await loop.run_in_executor(
@@ -238,7 +220,7 @@ class MemoryService:
             return []
 
         try:
-            loop = asyncio.get_event_loop()
+            loop = asyncio.get_running_loop()
             mem = self._memory
             assert mem is not None  # Guaranteed by is_enabled check
             result = await loop.run_in_executor(
@@ -263,7 +245,7 @@ class MemoryService:
             return False
 
         try:
-            loop = asyncio.get_event_loop()
+            loop = asyncio.get_running_loop()
             mem = self._memory
             assert mem is not None  # Guaranteed by is_enabled check
             await loop.run_in_executor(
@@ -286,7 +268,7 @@ class MemoryService:
             return False
 
         try:
-            loop = asyncio.get_event_loop()
+            loop = asyncio.get_running_loop()
             mem = self._memory
             assert mem is not None  # Guaranteed by is_enabled check
             await loop.run_in_executor(

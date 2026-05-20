@@ -15,7 +15,6 @@ from typing import Any
 from textual import on
 from textual.app import ComposeResult
 from textual.containers import Vertical, VerticalScroll
-from textual.message import Message
 from textual.reactive import var
 
 from .toad_block import (
@@ -106,17 +105,6 @@ class ToadConversation(Vertical):
     # Reactive state
     is_generating: var[bool] = var(False)
 
-    class UserSubmitted(Message):
-        """User submitted a prompt."""
-
-        def __init__(self, text: str, image_paths: list[str] | None = None) -> None:
-            self.text = text
-            self.image_paths = image_paths or []
-            super().__init__()
-
-    class StopRequested(Message):
-        """User requested to stop the agent."""
-
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(**kwargs)
         self._current_agent_block: AgentResponseBlock | None = None
@@ -142,14 +130,12 @@ class ToadConversation(Vertical):
 
     @on(ToadPrompt.Submitted)
     def _on_prompt_submitted(self, event: ToadPrompt.Submitted) -> None:
-        event.stop()
-        self.add_user_message(event.text)
-        self.post_message(self.UserSubmitted(event.text, event.image_paths))
+        """Add user message to the conversation view.
 
-    @on(ToadPrompt.StopRequested)
-    def _on_prompt_stop(self, event: ToadPrompt.StopRequested) -> None:
-        event.stop()
-        self.post_message(self.StopRequested())
+        Does NOT stop the event — it continues bubbling to MainScreen
+        so the agent controller can start processing.
+        """
+        self.add_user_message(event.text)
 
     # ------------------------------------------------------------------
     # Watchers

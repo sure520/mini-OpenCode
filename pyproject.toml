@@ -67,6 +67,9 @@ python_files = "test_*.py"
 python_classes = "Test*"
 python_functions = "test_*"
 asyncio_mode = "auto"
+markers = [
+    "integration: integration tests that require external services (Mem0, API endpoints, etc.)",
+]
 
 [tool.mypy]
 python_version = "3.12"
