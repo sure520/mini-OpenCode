@@ -8,7 +8,7 @@ This module provides the TieredMemoryManager which integrates:
 
 import asyncio
 import time
-import uuid
+from mini_opencode.models.ids import MemoryId, SessionId, TaskId, generate_memory_id
 from collections import OrderedDict
 from datetime import datetime, timedelta
 from typing import Any
@@ -46,9 +46,9 @@ class ShortTermStore:
         """
         self.capacity = capacity
         self._messages: OrderedDict[str, ShortTermMemory] = OrderedDict()
-        self._session_id: str = ""
+        self._session_id: SessionId = ""
 
-    def set_session(self, session_id: str) -> None:
+    def set_session(self, session_id: SessionId) -> None:
         """Set the current session ID."""
         self._session_id = session_id
 
@@ -62,7 +62,7 @@ class ShortTermStore:
         Returns:
             The created ShortTermMemory.
         """
-        memory_id = str(uuid.uuid4())
+        memory_id = generate_memory_id()
         message_index = len(self._messages)
 
         memory = ShortTermMemory(
@@ -81,7 +81,7 @@ class ShortTermStore:
         self._messages[memory_id] = memory
         return memory
 
-    def get(self, memory_id: str) -> ShortTermMemory | None:
+    def get(self, memory_id: MemoryId) -> ShortTermMemory | None:
         """Get a message by ID."""
         memory = self._messages.get(memory_id)
         if memory:
@@ -141,7 +141,7 @@ class WorkingStore:
         Returns:
             The created or updated WorkingMemory.
         """
-        memory_id = str(uuid.uuid4())
+        memory_id = generate_memory_id()
         expires_at = datetime.now() + timedelta(hours=self.ttl_hours)
 
         memory = WorkingMemory(
@@ -164,7 +164,7 @@ class WorkingStore:
         self._contexts[memory_id] = memory
         return memory
 
-    def get(self, memory_id: str) -> WorkingMemory | None:
+    def get(self, memory_id: MemoryId) -> WorkingMemory | None:
         """Get a context by ID."""
         self._cleanup_expired()
         memory = self._contexts.get(memory_id)
@@ -172,7 +172,7 @@ class WorkingStore:
             memory.update_access()
         return memory
 
-    def get_by_task(self, task_id: str) -> list[WorkingMemory]:
+    def get_by_task(self, task_id: TaskId) -> list[WorkingMemory]:
         """Get all contexts for a task."""
         self._cleanup_expired()
         return [m for m in self._contexts.values() if m.task_id == task_id]
@@ -182,7 +182,7 @@ class WorkingStore:
         self._cleanup_expired()
         return list(self._contexts.values())
 
-    def extend_ttl(self, memory_id: str, hours: int | None = None) -> bool:
+    def extend_ttl(self, memory_id: MemoryId, hours: int | None = None) -> bool:
         """Extend the TTL of a context.
 
         Args:
@@ -376,7 +376,7 @@ class TieredMemoryManager:
         if not self.is_mem0_enabled:
             return None
 
-        memory_id = str(uuid.uuid4())
+        memory_id = generate_memory_id()
         detected_category = category or self.importance_scorer._detect_category(content)
         importance = self.importance_scorer.calculate_initial_score(content, detected_category)
 
@@ -623,7 +623,7 @@ class TieredMemoryManager:
 
     def apply_feedback(
         self,
-        memory_id: str,
+        memory_id: MemoryId,
         signal: FeedbackSignal,
     ) -> float | None:
         """Apply user feedback to update importance score.
@@ -651,7 +651,7 @@ class TieredMemoryManager:
 
     async def promote_to_long_term(
         self,
-        memory_id: str,
+        memory_id: MemoryId,
     ) -> LongTermMemory | None:
         """Promote a short-term or working memory to long-term storage.
 

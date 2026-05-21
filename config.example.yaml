@@ -93,6 +93,10 @@ sandbox:
   # environment:      # Optional environment variables
   #   PATH: /usr/local/bin:/usr/bin:/bin
 
+# Session persistence configuration
+session:
+  auto_resume: true          # Auto-resume the last session on startup
+
 # Workflow configuration for multi-agent DAG execution
 workflow:
   enabled: false              # Set to true to enable workflow mode

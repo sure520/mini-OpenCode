@@ -61,9 +61,7 @@ class SuggestionController:
             # This method can be used as an alternative entry point
             # for external callers that need to trigger suggestions.
         elif text.startswith("/resume "):
-            sessions = self.command_controller.history_manager.list_sessions(
-                project_root=project.root_dir
-            )
+            sessions = self.command_controller.agent_controller._session.list_sessions()
             if not sessions and text == "/resume ":
                 self._conv().add_shell_result("No sessions available to resume.")
 

@@ -8,12 +8,13 @@ import asyncio
 import io
 import tarfile
 import time
-import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import structlog
+
+from mini_opencode.models.ids import SandboxId, generate_sandbox_id
 
 from .executor import (
     SandboxCreationError,
@@ -85,7 +86,7 @@ class DockerSandboxExecutor(SandboxExecutor):
         Raises:
             SandboxCreationError: If container creation fails.
         """
-        sandbox_id = str(uuid.uuid4())[:12]
+        sandbox_id = generate_sandbox_id()
         client = self._get_client()
 
         try:

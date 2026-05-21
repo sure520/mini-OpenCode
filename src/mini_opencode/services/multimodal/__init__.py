@@ -92,6 +92,8 @@ VLM_MODEL_PATTERNS: list[str] = [
     "qwen2-vl",
     "qwen2.5-vl",
     "qvq-",
+    "qwen3.5-plus",
+    "qwen3.6-plus",
     # Claude
     "claude-3",
     "claude-4",

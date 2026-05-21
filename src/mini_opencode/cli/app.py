@@ -189,7 +189,8 @@ class ConsoleApp(App[Any]):
             return
         from mini_opencode.services.session_history import SessionHistoryReader
 
-        checkpointer = getattr(self.agent_controller, "_checkpointer", None)
+        session = getattr(self.agent_controller, "_session", None)
+        checkpointer = session.checkpointer if session else None
         if checkpointer is None:
             return
         reader = SessionHistoryReader(checkpointer)

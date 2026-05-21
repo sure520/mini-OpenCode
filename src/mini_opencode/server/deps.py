@@ -25,6 +25,7 @@ from mini_opencode.config.memory_config import (
     get_tiered_memory_config,
     get_tiered_memory_enabled,
 )
+from mini_opencode.models.ids import SessionId, generate_session_id
 from mini_opencode.services import MemoryService
 from mini_opencode.services.memory.tiered_memory import TieredMemoryManager
 from mini_opencode.tools.mcp.mcp_manager import get_mcp_manager
@@ -40,7 +41,7 @@ _mcp_tools: list[Any] | None = None
 _checkpointer: MemorySaver | None = None
 _history_manager: HistoryManager | None = None
 _sandbox_manager: SandboxManager | None = None
-_session_id: str = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+_session_id: SessionId = generate_session_id()
 
 
 def _init_project_root() -> None:
@@ -249,7 +250,7 @@ def get_sandbox_manager() -> SandboxManager | None:
     return _sandbox_manager
 
 
-def get_session_id() -> str:
+def get_session_id() -> SessionId:
     """Get the current session ID.
 
     Returns:
@@ -267,7 +268,7 @@ def reset_session() -> str:
     global _agent, _checkpointer, _session_id
 
     _checkpointer = MemorySaver()
-    _session_id = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+    _session_id = generate_session_id()
 
     # Reinitialize agent with new checkpointer
     _agent = None

@@ -6,20 +6,14 @@ Keeps the SessionsScreen decoupled from the concrete checkpointer.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Iterable
 
 from langchain_core.messages import BaseMessage, HumanMessage
 
 
-@dataclass(slots=True)
-class SessionEntry:
-    """One row shown in the Sessions screen."""
-
-    thread_id: str
-    created_at: str
-    preview: str
+from mini_opencode.models.ids import SessionId
+from mini_opencode.models.session import SessionEntry
 
 
 class SessionHistoryReader:
@@ -53,7 +47,7 @@ class SessionHistoryReader:
                 break
         return list(seen.values())
 
-    def delete_thread(self, thread_id: str) -> bool:
+    def delete_thread(self, thread_id: SessionId) -> bool:
         """Best-effort thread deletion."""
         # Modern checkpointers expose `delete_thread`; older ones don't.
         deleter = getattr(self._checkpointer, "delete_thread", None)
@@ -79,7 +73,7 @@ class SessionHistoryReader:
             return removed
         return False
 
-    def get_messages(self, thread_id: str) -> list[BaseMessage]:
+    def get_messages(self, thread_id: SessionId) -> list[BaseMessage]:
         """Replay the persisted messages for a thread."""
         try:
             tup = self._checkpointer.get_tuple(
@@ -115,8 +109,7 @@ class SessionHistoryReader:
         except Exception:
             return []
 
-    @staticmethod
-    def _extract_thread_id(tup: Any) -> str | None:
+    def _extract_thread_id(self, tup: Any) -> SessionId | None:
         config = getattr(tup, "config", None) or {}
         configurable = config.get("configurable") if isinstance(config, dict) else None
         if isinstance(configurable, dict):

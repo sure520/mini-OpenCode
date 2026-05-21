@@ -76,7 +76,8 @@ class SessionsScreen(ModalScreen[str | None]):
     def on_mount(self) -> None:
         self.title = "Sessions"
         controller = getattr(self.app, "agent_controller", None)
-        checkpointer = getattr(controller, "_checkpointer", None) if controller else None
+        checkpointer = getattr(controller, "_session", None)
+        checkpointer = checkpointer.checkpointer if checkpointer else None
         if checkpointer is None:
             self._show_empty("No checkpointer available.")
             return

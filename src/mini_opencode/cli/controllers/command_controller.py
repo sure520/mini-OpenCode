@@ -43,7 +43,6 @@ class CommandController:
     def __init__(self, app: "App[Any]", agent_controller: AgentController):
         self.app = app
         self.agent_controller = agent_controller
-        self.history_manager = agent_controller.history_manager
 
     def _conv(self) -> ToadConversation:
         return self.app.query_one("#toad-conversation", ToadConversation)
@@ -99,7 +98,7 @@ class CommandController:
         Reads thread entries from the SqliteSaver checkpointer (not the
         legacy HistoryManager JSON files).
         """
-        reader = SessionHistoryReader(self.agent_controller._checkpointer)
+        reader = SessionHistoryReader(self.agent_controller._session.checkpointer)
         entries = reader.list_threads()
         conv = self._conv()
 
@@ -132,7 +131,7 @@ class CommandController:
         conv = self._conv()
         try:
             await self.agent_controller.save_current_history()
-            reader = SessionHistoryReader(self.agent_controller._checkpointer)
+            reader = SessionHistoryReader(self.agent_controller._session.checkpointer)
             messages = reader.get_messages(session_id)
             if not messages:
                 conv.add_shell_result(f"Session {session_id} has no messages.")

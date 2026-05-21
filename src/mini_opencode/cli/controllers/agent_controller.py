@@ -15,7 +15,6 @@ import traceback
 from pathlib import Path
 from typing import Any, AsyncIterator
 
-import aiosqlite
 from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
@@ -23,7 +22,6 @@ from langchain_core.messages import (
     HumanMessage,
     ToolMessage,
 )
-from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from textual.app import App
 
 from mini_opencode import project
@@ -43,7 +41,6 @@ from mini_opencode.cli.components.toad.toad_block import (
     AgentResponseBlock,
     ToolCallBlock,
 )
-from mini_opencode.cli.history import HistoryManager
 from mini_opencode.config import (
     get_config_section,
     set_active_chat_model,
@@ -55,6 +52,7 @@ from mini_opencode.config.memory_config import (
 )
 from mini_opencode.logging_config import get_agent_logger
 from mini_opencode.services import MemoryService
+from mini_opencode.services.session_manager import SessionManager
 from mini_opencode.services.memory.tiered_memory import TieredMemoryManager
 from mini_opencode.services.multimodal import get_multimodal_processor
 from mini_opencode.tools.mcp.mcp_manager import get_mcp_manager
@@ -74,11 +72,7 @@ class AgentController:
         self._mcp_tools: list[Any] = []
         self._terminal_tool_calls: list[str] = []
         self._file_modification_tool_calls: dict[str, str] = {}
-        self._checkpointer = None  # initialized in init_agent()
-        self._session_id = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
-        self.history_manager = HistoryManager()
-        # 将 History 目录切换到项目专属路径
-        self.history_manager.configure_project_dir(project.root_dir)
+        self._session = SessionManager(project.root_dir)
         self._cancelled = False
         self._mcp_manager = get_mcp_manager()
         self._config_watch_enabled = False
@@ -126,15 +120,15 @@ class AgentController:
     async def init_agent(self, enable_config_watch: bool = True) -> None:
         """Initialize the agent, memory, sandbox, and workflow mode."""
         conv = self._conv()
-        self._log.info("agent_initializing", session_id=self._session_id)
 
-        # --- Initialize checkpointer (SqliteSaver) ---
-        if self._checkpointer is None:
-            db_path = Path.home() / '.mini-opencode' / 'checkpoints.db'
-            db_path.parent.mkdir(parents=True, exist_ok=True)
-            conn = await aiosqlite.connect(str(db_path))
-            self._checkpointer = AsyncSqliteSaver(conn)
-            self._log.info("checkpointer_initialized", db_path=str(db_path))
+        # --- Initialize session (checkpointer + session ID resolution) ---
+        auto_resume_cfg = get_config_section(['session', 'auto_resume'])
+        if auto_resume_cfg is None:
+            auto_resume_cfg = True
+        await self._session.init(auto_resume=auto_resume_cfg)
+        self._log.info("agent_initializing",
+                       session_id=self._session.session_id,
+                       is_resuming=self._session.is_resuming)
 
         # --- Load MCP tools ---
         try:
@@ -166,7 +160,7 @@ class AgentController:
                     user_id=memory_user_id,
                     mem0_enabled=memory_enabled,
                 )
-                self._tiered_memory.short_term.set_session(self._session_id)
+                self._tiered_memory.short_term.set_session(self._session.session_id)
                 self._log.info("tiered_memory_initialized", user_id=memory_user_id)
             except Exception as e:
                 self._tiered_memory = None
@@ -212,7 +206,7 @@ class AgentController:
                 try:
                     self._subagents_runner = SubagentsWorkflowRunner(
                         max_iterations=max_iter,
-                        checkpointer=self._checkpointer,
+                        checkpointer=self._session.checkpointer,
                     )
                 except Exception:
                     self._mode = "single"
@@ -222,7 +216,7 @@ class AgentController:
         try:
             self._coding_agent = create_coding_agent(
                 plugin_tools=self._mcp_tools,
-                checkpointer=self._checkpointer,
+                checkpointer=self._session.checkpointer,
                 memory_service=self._memory_service,
                 tiered_memory=self._tiered_memory,
             )
@@ -232,6 +226,26 @@ class AgentController:
             await asyncio.sleep(3)
             self.app.exit(1)
             return
+
+        # --- Auto-resume: restore previous session if resuming ---
+        if self._session.is_resuming:
+            messages = await self._session.load_messages(self._coding_agent)
+            if messages:
+                self._restore_ui_from_messages(messages)
+                mem_status = "on" if (self._tiered_memory or (self._memory_service and self._memory_service.is_enabled)) else "off"
+                conv.add_agent_response(
+                    f"**Session restored.** {len(messages)} messages | "
+                    f"{tool_count} tools | memory {mem_status} | mode `{self._mode}`"
+                )
+                self.is_generating = False
+                if hasattr(self.app, 'focus_input'):
+                    self.app.focus_input()
+                self._log.info("agent_initialized", mode=self._mode, tools=tool_count,
+                              memory=mem_status, resumed=True, messages=len(messages))
+                return
+            # No messages found — start fresh with a new session
+            self._session.start_new_session()
+            self._tiered_memory.short_term.set_session(self._session.session_id) if self._tiered_memory else None
 
         # Show a single clean welcome line
         mem_status = "on" if (self._tiered_memory or (self._memory_service and self._memory_service.is_enabled)) else "off"
@@ -320,7 +334,7 @@ class AgentController:
             async for event_type, chunk in self._coding_agent.astream(
                 {"messages": [user_message]},
                 stream_mode=["messages", "updates"],
-                config={"recursion_limit": 200, "thread_id": self._session_id},
+                config={"recursion_limit": 200, "thread_id": self._session.session_id},
             ):
                 if self._cancelled:
                     break
@@ -432,7 +446,7 @@ class AgentController:
         # Add task context to working memory
         if self._tiered_memory:
             self._tiered_memory.add_task_context(
-                task_id=self._session_id,
+                task_id=self._session.session_id,
                 content=user_message.content,
                 metadata={'type': 'workflow_request'},
             )
@@ -539,7 +553,7 @@ class AgentController:
             try:
                 self._subagents_runner = SubagentsWorkflowRunner(
                     max_iterations=max_iter,
-                    checkpointer=self._checkpointer,
+                    checkpointer=self._session.checkpointer,
                 )
             except Exception as e:
                 conv.add_agent_response(f"Subagents runner init failed: {e}")
@@ -553,7 +567,7 @@ class AgentController:
         )
         if self._tiered_memory:
             self._tiered_memory.add_task_context(
-                task_id=self._session_id,
+                task_id=self._session.session_id,
                 content=user_message.content,
                 metadata={'type': 'subagents_request'},
             )
@@ -561,7 +575,7 @@ class AgentController:
         conv.add_shell_result("$ Subagents started (Supervisor-Worker)")
 
         final_state: dict[str, Any] | None = None
-        thread_id = self._session_id
+        thread_id = self._session.session_id
         stream_config = {
             "configurable": {"thread_id": thread_id},
             "recursion_limit": 75,
@@ -917,7 +931,7 @@ class AgentController:
             elif mode == "subagents" and self._subagents_runner is None:
                 self._subagents_runner = SubagentsWorkflowRunner(
                     max_iterations=max_iter,
-                    checkpointer=self._checkpointer,
+                    checkpointer=self._session.checkpointer,
                 )
         except Exception as e:
             return f"Failed to initialize {mode} runner: {e}"
@@ -942,7 +956,7 @@ class AgentController:
         try:
             self._coding_agent = create_coding_agent(
                 plugin_tools=self._mcp_tools,
-                checkpointer=self._checkpointer,
+                checkpointer=self._session.checkpointer,
                 memory_service=self._memory_service,
                 tiered_memory=self._tiered_memory,
             )
@@ -955,7 +969,7 @@ class AgentController:
             elif self._mode == "subagents":
                 self._subagents_runner = SubagentsWorkflowRunner(
                     max_iterations=max_iter,
-                    checkpointer=self._checkpointer,
+                    checkpointer=self._session.checkpointer,
                 )
         except Exception as e:
             return f"Model activated in config but agent rebuild failed: {e}"
@@ -1093,21 +1107,9 @@ class AgentController:
     # ==================== History ====================
 
     async def save_current_history(self) -> None:
-        """Save the current session history."""
-        if not self._coding_agent:
-            return
-
-        config = {"configurable": {"thread_id": self._session_id}}
-        try:
-            state = await self._coding_agent.aget_state(config)
-            if state and hasattr(state, "values"):
-                messages = state.values.get("messages", [])
-                if messages:
-                    self.history_manager.save_session(
-                        messages, self._session_id, project_root=project.root_dir
-                    )
-        except Exception:
-            pass
+        """Save the current session state via SessionManager."""
+        if self._coding_agent:
+            await self._session.save_state(self._coding_agent)
 
     async def _get_memory_context_async(self, query: str) -> str:
         """Get memory context string for prompt injection."""
@@ -1171,7 +1173,7 @@ class AgentController:
         if self._coding_agent:
             self._coding_agent = create_coding_agent(
                 plugin_tools=self._mcp_tools,
-                checkpointer=self._checkpointer,
+                checkpointer=self._session.checkpointer,
                 memory_service=self._memory_service,
                 tiered_memory=self._tiered_memory,
             )
@@ -1207,33 +1209,28 @@ class AgentController:
     # ==================== Session Management ====================
 
     def clear_session(self) -> None:
-        """Reset the agent session.
-
-        Generates a new session_id (thread_id). The SqliteSaver checkpointer
-        is NOT recreated, so all historical threads remain in the database.
-        """
-        self._log.info("session_cleared", old_session_id=self._session_id)
+        """Reset the agent session — delegates to SessionManager."""
+        self._log.info("session_cleared", old_session_id=self._session.session_id)
         self._terminal_tool_calls = []
         self._file_modification_tool_calls = {}
-        self._session_id = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+        self._session.start_new_session()
         self._current_user_message = None
         self._current_ai_message = None
 
         # Clear tiered memory session
         if self._tiered_memory:
             self._tiered_memory.clear_session()
-            self._tiered_memory.short_term.set_session(self._session_id)
+            self._tiered_memory.short_term.set_session(self._session.session_id)
 
         # Clear conversation
         conv = self._conv()
         conv.clear_conversation()
 
     async def load_session(self, session_id: str, messages: list[AnyMessage]) -> None:
-        """Load a previous session.
+        """Load a previous session's messages into the UI.
 
-        Uses ``session_id`` as the LangGraph ``thread_id`` so the checkpointer
-        can resume from the persisted checkpoint.  The agent is NOT rebuilt
-        because the SqliteSaver connection is shared.
+        The checkpointer already holds the LangGraph state (via SqliteSaver).
+        This method updates the in-memory tracking and rebuilds the conversation UI.
         """
         self._log.info("session_loaded", session_id=session_id, message_count=len(messages))
 
@@ -1243,7 +1240,7 @@ class AgentController:
 
         self._terminal_tool_calls = []
         self._file_modification_tool_calls = {}
-        self._session_id = session_id
+        # Note: _session._session_id is set via start_new_session / init
         self._current_user_message = None
         self._current_ai_message = None
 
@@ -1251,7 +1248,13 @@ class AgentController:
         if self._tiered_memory:
             self._tiered_memory.short_term.set_session(session_id)
 
-        # Rebuild conversation UI from messages
+        self._restore_ui_from_messages(messages)
+
+    def _restore_ui_from_messages(self, messages: list[AnyMessage]) -> None:
+        """Rebuild conversation UI from message list.
+
+        This is a pure UI concern — SessionManager only handles data.
+        """
         conv = self._conv()
         conv.clear_conversation()
         for msg in messages:
@@ -1281,7 +1284,7 @@ class AgentController:
         and clears the ``tool_calls`` on the offending AIMessages, matching
         the approach used by ``MemoryMiddleware._validate_and_fix_messages``.
         """
-        config = {"configurable": {"thread_id": self._session_id}}
+        config = {"configurable": {"thread_id": self._session.session_id}}
 
         try:
             # Try the appropriate graph based on the current mode
@@ -1308,7 +1311,7 @@ class AgentController:
                 self._log.info(
                     "checkpoint_sanitized",
                     mode=self._mode,
-                    session_id=self._session_id,
+                    session_id=self._session.session_id,
                 )
         except Exception as e:
             self._log.warning("checkpoint_sanitization_failed", error=str(e))
@@ -1321,11 +1324,7 @@ class AgentController:
                 await self._sandbox_manager.cleanup()
             except Exception as e:
                 self._log.warning("cleanup_failed", error=str(e))
-        if self._checkpointer and hasattr(self._checkpointer, 'conn'):
-            try:
-                await self._checkpointer.conn.close()
-            except Exception:
-                pass
+        await self._session.close()
 
     async def cleanup(self) -> None:
         """Perform full cleanup of all resources before shutdown.

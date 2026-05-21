@@ -1,18 +1,3 @@
-from dataclasses import dataclass
+"""Backward-compatible re-export — all types now live in ``models.skill``."""
 
-
-@dataclass
-class Skill:
-    """Represents a mini-OpenCode skill.
-
-    Attributes:
-        name: The name of the skill.
-        description: A description of what the skill does.
-        license: The license for the skill.
-        path: The absolute path to the skill directory.
-    """
-
-    name: str
-    description: str
-    license: str
-    path: str
+from mini_opencode.models.skill import Skill  # noqa: F401
