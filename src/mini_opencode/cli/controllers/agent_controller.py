@@ -51,6 +51,7 @@ from mini_opencode.config.memory_config import (
     get_tiered_memory_enabled,
 )
 from mini_opencode.logging_config import get_agent_logger
+from mini_opencode.models.ids import SessionId, generate_task_id
 from mini_opencode.services import MemoryService
 from mini_opencode.services.session_manager import SessionManager
 from mini_opencode.services.memory.tiered_memory import TieredMemoryManager
@@ -334,7 +335,7 @@ class AgentController:
             async for event_type, chunk in self._coding_agent.astream(
                 {"messages": [user_message]},
                 stream_mode=["messages", "updates"],
-                config={"recursion_limit": 200, "thread_id": self._session.session_id},
+                config={"recursion_limit": 200, **self._session.session.config},
             ):
                 if self._cancelled:
                     break
@@ -446,7 +447,7 @@ class AgentController:
         # Add task context to working memory
         if self._tiered_memory:
             self._tiered_memory.add_task_context(
-                task_id=self._session.session_id,
+                task_id=generate_task_id(),
                 content=user_message.content,
                 metadata={'type': 'workflow_request'},
             )
@@ -567,7 +568,7 @@ class AgentController:
         )
         if self._tiered_memory:
             self._tiered_memory.add_task_context(
-                task_id=self._session.session_id,
+                task_id=generate_task_id(),
                 content=user_message.content,
                 metadata={'type': 'subagents_request'},
             )
@@ -575,9 +576,8 @@ class AgentController:
         conv.add_shell_result("$ Subagents started (Supervisor-Worker)")
 
         final_state: dict[str, Any] | None = None
-        thread_id = self._session.session_id
         stream_config = {
-            "configurable": {"thread_id": thread_id},
+            **self._session.session.config,
             "recursion_limit": 75,
         }
 
@@ -619,7 +619,7 @@ class AgentController:
                 else:
                     # Phase 2+: resume with user answer
                     current_stream = self._subagents_runner.resume_run(
-                        thread_id=thread_id,
+                        thread_id=self._session.session_id,
                         user_answer=resume_answer,
                     )
                     resume_answer = None
@@ -1226,7 +1226,7 @@ class AgentController:
         conv = self._conv()
         conv.clear_conversation()
 
-    async def load_session(self, session_id: str, messages: list[AnyMessage]) -> None:
+    async def load_session(self, session_id: SessionId, messages: list[AnyMessage]) -> None:
         """Load a previous session's messages into the UI.
 
         The checkpointer already holds the LangGraph state (via SqliteSaver).
@@ -1235,7 +1235,7 @@ class AgentController:
         self._log.info("session_loaded", session_id=session_id, message_count=len(messages))
 
         if self._coding_agent:
-            config = {'configurable': {'thread_id': session_id}}
+            config = {"configurable": {"thread_id": session_id}}
             await self._coding_agent.aupdate_state(config, {'messages': messages})
 
         self._terminal_tool_calls = []
@@ -1284,7 +1284,7 @@ class AgentController:
         and clears the ``tool_calls`` on the offending AIMessages, matching
         the approach used by ``MemoryMiddleware._validate_and_fix_messages``.
         """
-        config = {"configurable": {"thread_id": self._session.session_id}}
+        config = self._session.session.config
 
         try:
             # Try the appropriate graph based on the current mode

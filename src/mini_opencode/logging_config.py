@@ -12,11 +12,10 @@
 - Subagent 日志器（mini_opencode.agent.subagent）：DEBUG 级别 → agent_{date}.log（JSON）
   → 子智能体内部行为（LLM 调用、工具执行）复用 agent 日志文件
 - 控制台：WARNING+，保护 TUI 界面不受日志干扰
-- 项目级隔离：每个项目独立目录 ~/.mini-opencode/projects/{slug}/logs/
+- 项目级隔离：每个项目独立目录 ~/.mini-opencode/logs/{slug}/
 - 未配置项目时回退到 ~/.mini-opencode/logs/
 """
 
-import hashlib
 import json
 import logging
 import os
@@ -27,6 +26,9 @@ from typing import Any
 
 import structlog
 from langchain_core.messages import BaseMessage, message_to_dict
+
+from mini_opencode.models.ids import ProjectSlug, generate_project_slug
+from mini_opencode.models.project_paths import APP_HOME
 
 # 已知在 INFO+ 级别也产生噪音的第三方库（设置为 WARNING 并禁止传播）
 # 注意：纯 DEBUG 噪音已被 root WARNING 自动拦截，无需在此列出
@@ -45,13 +47,13 @@ SUPPRESSED_LOGGERS = [
     "websockets",
 ]
 
-# 全局日志根目录（未配置项目时的默认路径）
-LOG_BASE = Path.home() / ".mini-opencode"
+# 全局日志根目录
+LOG_BASE = APP_HOME
 LOG_DIR = LOG_BASE / "logs"
 
 # 当前项目的日志目录（模块加载时用默认路径，项目确定后切换）
 _current_log_dir: Path = LOG_DIR
-_current_project_slug: str | None = None
+_current_project_slug: ProjectSlug | None = None
 
 # 项目根日志器名称（用于白名单模式）
 PROJECT_LOGGER_NAME = "mini_opencode"
@@ -62,21 +64,8 @@ SUBAGENT_LOGGER_NAME = "mini_opencode.agent.subagent"
 
 
 def _project_slug(project_root: Path) -> str:
-    """根据项目根路径生成唯一且可读的目录名。
-
-    格式: {hash8}_{dirname}
-    例如: a1b2c3d4_mini-OpenCode
-
-    Args:
-        project_root: 项目根目录的绝对路径
-
-    Returns:
-        适合用作目录名的项目标识字符串
-    """
-    resolved = str(project_root.resolve())
-    hash_part = hashlib.md5(resolved.encode()).hexdigest()[:8]
-    name_part = project_root.resolve().name
-    return f"{hash_part}_{name_part}"
+    """Deprecated — use generate_project_slug from models.ids instead."""
+    return generate_project_slug(project_root)
 
 
 def _suppress_third_party_logging() -> None:
@@ -269,13 +258,13 @@ _subagent_trace_seq: dict[str, int] = {}
 def _trace_dir() -> Path | None:
     """返回子智能体追踪文件的存储目录（在 history 目录之下）。
 
-    路径: ~/.mini-opencode/projects/{slug}/history/{session_id}_subagent
+    路径: ~/.mini-opencode/sessions/{slug}/history/{session_id}_subagent
     未配置项目时返回 None。
     """
     session_id = _current_session_id()
     if _current_project_slug is None:
         return None
-    td = _current_log_dir.parent / "history" / f"{session_id}_subagent"
+    td = APP_HOME / "sessions" / _current_project_slug / "history" / f"{session_id}_subagent"
     td.mkdir(parents=True, exist_ok=True)
     return td
 
@@ -287,7 +276,7 @@ def save_subagent_trace(
     """保存子智能体的完整 ReAct 执行轨迹到 JSON 文件。
 
     文件名格式: {session_id}_subagent_{name}_{seq:03d}.json
-    存储目录: ~/.mini-opencode/projects/{slug}/history/
+    存储目录: ~/.mini-opencode/sessions/{slug}/history/
 
     Args:
         subagent_name: 子智能体名称 (planner/coder/tester/debugger/explore)
@@ -326,9 +315,7 @@ def configure_project_log_dir(project_root: str | Path) -> None:
     """配置项目专属日志目录，替换项目日志器和 Agent 日志器的文件处理器。
 
     调用后，app 和 agent 日志将写入项目专属目录：
-    ~/.mini-opencode/projects/{project_slug}/logs/
-
-    未调用时回退到默认全局目录 ~/.mini-opencode/logs/。
+    ~/.mini-opencode/logs/{project_slug}/
 
     Args:
         project_root: 项目根目录路径
@@ -336,14 +323,14 @@ def configure_project_log_dir(project_root: str | Path) -> None:
     global _current_log_dir, _current_project_slug
 
     root_path = Path(project_root).resolve()
-    slug = _project_slug(root_path)
+    slug = generate_project_slug(root_path)
 
     # 如果项目 slug 没变，无需重复配置
     if _current_project_slug == slug:
         return
 
     _current_project_slug = slug
-    _current_log_dir = LOG_BASE / "projects" / slug / "logs"
+    _current_log_dir = LOG_BASE / "logs" / slug
 
     # --- 替换 project_logger 的文件处理器 ---
     _replace_file_handlers(project_logger, "app")

@@ -33,6 +33,7 @@ from mini_opencode.cli.screens import (
     SettingsScreen,
 )
 from mini_opencode.cli.theme import DARK_THEME, LIGHT_THEME, is_dark_mode
+from mini_opencode.models.ids import SessionId
 
 
 class ConsoleApp(App[Any]):
@@ -184,7 +185,7 @@ class ConsoleApp(App[Any]):
     async def action_open_settings(self) -> None:
         await self.push_screen("settings")
 
-    async def _on_session_selected(self, thread_id: str | None) -> None:
+    async def _on_session_selected(self, thread_id: SessionId | None) -> None:
         if not thread_id:
             return
         from mini_opencode.services.session_history import SessionHistoryReader

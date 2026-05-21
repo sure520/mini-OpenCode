@@ -5,6 +5,7 @@ from textual.app import App
 
 from mini_opencode import project
 from mini_opencode.cli.components.toad import ToadConversation
+from mini_opencode.models.ids import SessionId
 from mini_opencode.services.session_history import SessionHistoryReader
 
 from .agent_controller import AgentController
@@ -125,7 +126,7 @@ class CommandController:
             session_id = args[0]
             self.app.run_worker(self.resume_session(session_id))
 
-    async def resume_session(self, session_id: str) -> None:
+    async def resume_session(self, session_id: SessionId) -> None:
         """Resume a previous session from the SqliteSaver checkpointer."""
         self.agent_controller.is_generating = True
         conv = self._conv()

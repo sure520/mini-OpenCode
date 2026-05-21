@@ -3,6 +3,7 @@ from .ids import (
     Mem0Id,
     MemoryId,
     PlanId,
+    ProjectSlug,
     SandboxId,
     SessionId,
     TaskId,
@@ -11,11 +12,13 @@ from .ids import (
     WorkerId,
     generate_memory_id,
     generate_plan_id,
+    generate_project_slug,
     generate_sandbox_id,
     generate_session_id,
     generate_task_id,
     generate_worker_id,
 )
+from .project_paths import APP_HOME, ProjectPaths
 from .session import Session, SessionEntry
 
 # Domain models (lazy imports to avoid circular deps)
@@ -81,6 +84,9 @@ __all__ = [
     # Session models
     "Session",
     "SessionEntry",
+    # Project path models
+    "APP_HOME",
+    "ProjectPaths",
     # Agent models
     "TaskType",
     "TaskStatus",

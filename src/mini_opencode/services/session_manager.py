@@ -10,7 +10,7 @@ No UI dependencies. Purely a data/service layer component.
 
 from __future__ import annotations
 
-import datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -18,12 +18,16 @@ import aiosqlite
 from langchain_core.messages import (
     AnyMessage,
     BaseMessage,
+    HumanMessage,
     message_to_dict,
     messages_from_dict,
 )
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 from mini_opencode.logging_config import get_logger
+from mini_opencode.models.ids import SessionId, generate_session_id
+from mini_opencode.models.project_paths import ProjectPaths
+from mini_opencode.models.session import Session
 
 _log = get_logger(__name__)
 
@@ -51,10 +55,6 @@ class SessionManager:
             messages = await session.load_messages(agent)
     """
 
-    CHECKPOINT_DIR = Path.home() / ".mini-opencode"
-    CHECKPOINT_DB = CHECKPOINT_DIR / "checkpoints.db"
-    LAST_SESSION_FILE = CHECKPOINT_DIR / "last_session.txt"
-
     def __init__(self, project_root: str | Path) -> None:
         """Initialize the session manager.
 
@@ -64,11 +64,13 @@ class SessionManager:
         from mini_opencode.cli.history import HistoryManager  # deferred to avoid circular import
 
         self._project_root = Path(project_root).resolve()
+        self._paths = ProjectPaths.from_root(self._project_root)
         self._checkpointer: AsyncSqliteSaver | None = None
-        self._history = HistoryManager()
-        self._history.configure_project_dir(self._project_root)
-        self._session_id: str = ""
-        self._is_resuming: bool = False
+        self._history = HistoryManager(self._paths.history_dir)
+        self._session: Session = Session(
+            id="",
+            project_root=str(self._project_root),
+        )
 
     # -- Public properties -------------------------------------------------
 
@@ -78,14 +80,19 @@ class SessionManager:
         return self._checkpointer
 
     @property
-    def session_id(self) -> str:
-        """Current session / LangGraph thread ID."""
-        return self._session_id
+    def session(self) -> Session:
+        """The current Session object."""
+        return self._session
+
+    @property
+    def session_id(self) -> SessionId:
+        """Current session / LangGraph thread ID (backward-compatible shortcut)."""
+        return self._session.id
 
     @property
     def is_resuming(self) -> bool:
         """True when this startup reused a previous session ID."""
-        return self._is_resuming
+        return self._session.is_resuming
 
     # -- Lifecycle ---------------------------------------------------------
 
@@ -101,17 +108,22 @@ class SessionManager:
         """
         # 1. Initialize checkpointer (once)
         if self._checkpointer is None:
-            self.CHECKPOINT_DIR.mkdir(parents=True, exist_ok=True)
-            conn = await aiosqlite.connect(str(self.CHECKPOINT_DB))
+            self._paths.ensure_dirs()
+            conn = await aiosqlite.connect(str(self._paths.checkpoints_db))
             self._checkpointer = AsyncSqliteSaver(conn)
-            _log.info("checkpointer_initialized", db_path=str(self.CHECKPOINT_DB))
+            _log.info("checkpointer_initialized", db_path=str(self._paths.checkpoints_db))
 
-        # 2. Resolve session ID
-        self._session_id = self._resolve_session_id(auto_resume)
+        # 2. Resolve session
+        resolved_id = self._resolve_session_id(auto_resume)
+        self._session = Session(
+            id=resolved_id,
+            project_root=str(self._project_root),
+            is_resuming=auto_resume and self._read_last_session_id() is not None,
+        )
         _log.info(
             "session_resolved",
-            session_id=self._session_id,
-            is_resuming=self._is_resuming,
+            session_id=self._session.id,
+            is_resuming=self._session.is_resuming,
         )
 
     async def save_state(self, agent: Any) -> None:
@@ -124,20 +136,22 @@ class SessionManager:
         Args:
             agent: A LangGraph compiled graph with ``aget_state()``.
         """
-        config = {"configurable": {"thread_id": self._session_id}}
+        config = self._session.config
         try:
             state = await agent.aget_state(config)
             if state and hasattr(state, "values"):
                 messages = state.values.get("messages", [])
                 if messages:
+                    self._extract_title_from_messages(messages)
+                    self._session.updated_at = datetime.now()
                     self._history.save_session(
-                        messages, self._session_id, project_root=self._project_root
+                        messages, self._session.id, project_root=self._project_root
                     )
         except Exception:
             pass
 
         # Always persist the last session marker
-        self._write_last_session_id(self._session_id)
+        self._write_last_session_id(self._session.id)
 
     async def load_messages(self, agent: Any) -> list[AnyMessage]:
         """Load messages for the current session.
@@ -154,7 +168,7 @@ class SessionManager:
         Returns:
             The message list (may be empty if no state exists).
         """
-        config = {"configurable": {"thread_id": self._session_id}}
+        config = self._session.config
 
         # Primary: checkpointer
         try:
@@ -164,7 +178,7 @@ class SessionManager:
                 if messages:
                     _log.info(
                         "session_loaded",
-                        session_id=self._session_id,
+                        session_id=self._session.id,
                         message_count=len(messages),
                         source="checkpointer",
                     )
@@ -174,34 +188,36 @@ class SessionManager:
 
         # Fallback: JSON history
         try:
-            messages = self._history.load_session(self._session_id)
+            messages = self._history.load_session(self._session.id)
             if messages:
                 _log.info(
                     "session_loaded",
-                    session_id=self._session_id,
+                    session_id=self._session.id,
                     message_count=len(messages),
                     source="history_json",
                 )
                 return messages
         except FileNotFoundError:
-            _log.debug("history_file_not_found", session_id=self._session_id)
+            _log.debug("history_file_not_found", session_id=self._session.id)
         except Exception as e:
             _log.warning("history_load_failed", error=str(e))
 
         return []
 
-    def start_new_session(self) -> str:
+    def start_new_session(self) -> SessionId:
         """Generate a fresh session ID and clear the auto-resume marker.
 
         Returns:
             The new session ID.
         """
-        old_id = self._session_id
-        self._session_id = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        self._is_resuming = False
+        old_id = self._session.id
+        self._session = Session(
+            id=generate_session_id(),
+            project_root=str(self._project_root),
+        )
         self._clear_last_session_id()
-        _log.info("session_new", old_id=old_id, new_id=self._session_id)
-        return self._session_id
+        _log.info("session_new", old_id=old_id, new_id=self._session.id)
+        return self._session.id
 
     def list_sessions(self, limit: int = 50) -> list[dict[str, Any]]:
         """List available sessions for the current project.
@@ -226,7 +242,7 @@ class SessionManager:
 
     # -- Private: session ID resolution ------------------------------------
 
-    def _resolve_session_id(self, auto_resume: bool) -> str:
+    def _resolve_session_id(self, auto_resume: bool) -> SessionId:
         """Determine which session ID to use.
 
         If auto_resume is enabled and a last_session marker exists,
@@ -235,22 +251,41 @@ class SessionManager:
         if auto_resume:
             last_id = self._read_last_session_id()
             if last_id:
-                self._is_resuming = True
                 return last_id
 
-        return datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        return generate_session_id()
 
     # -- Private: last_session marker I/O ----------------------------------
 
     def _read_last_session_id(self) -> str | None:
-        if not self.LAST_SESSION_FILE.exists():
+        if not self._paths.last_session_file.exists():
             return None
-        content = self.LAST_SESSION_FILE.read_text(encoding="utf-8").strip()
+        content = self._paths.last_session_file.read_text(encoding="utf-8").strip()
         return content if content else None
 
-    def _write_last_session_id(self, session_id: str) -> None:
-        self.LAST_SESSION_FILE.write_text(session_id.strip(), encoding="utf-8")
+    def _write_last_session_id(self, session_id: SessionId) -> None:
+        self._paths.last_session_file.write_text(session_id.strip(), encoding="utf-8")
 
     def _clear_last_session_id(self) -> None:
-        if self.LAST_SESSION_FILE.exists():
-            self.LAST_SESSION_FILE.unlink()
+        if self._paths.last_session_file.exists():
+            self._paths.last_session_file.unlink()
+
+    def _extract_title_from_messages(self, messages: list[AnyMessage]) -> None:
+        """Extract a human-readable title from the first HumanMessage.
+
+        Only sets the title if it is currently empty.
+        """
+        if self._session.title:
+            return
+        for msg in messages:
+            if isinstance(msg, HumanMessage):
+                content = msg.content
+                if isinstance(content, list):
+                    # Multimodal: take the first text segment
+                    for part in content:
+                        if isinstance(part, dict) and "text" in part:
+                            content = part["text"]
+                            break
+                text = str(content).strip().splitlines()[0] if content else ""
+                self._session.title = text[:80] + ("..." if len(text) > 80 else "") or ""
+                return

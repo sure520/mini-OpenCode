@@ -1,5 +1,4 @@
 import datetime
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -11,29 +10,24 @@ from langchain_core.messages import (
     messages_from_dict,
 )
 
-
-def _project_slug(project_root: Path) -> str:
-    """根据项目根路径生成唯一且可读的目录名。
-
-    格式: {hash8}_{dirname}
-    例如: a1b2c3d4_mini-OpenCode
-    """
-    resolved = str(project_root.resolve())
-    hash_part = hashlib.md5(resolved.encode()).hexdigest()[:8]
-    name_part = project_root.resolve().name
-    return f"{hash_part}_{name_part}"
+from mini_opencode.models.ids import SessionId
 
 
 class HistoryManager:
-    def __init__(self, history_dir: str | Path | None = None):
-        if history_dir is None:
-            # Default to ~/.mini-opencode/history
-            self._default_history_dir = Path.home() / ".mini-opencode" / "history"
-            self.history_dir = self._default_history_dir
-        else:
-            self._default_history_dir = Path(history_dir)
-            self.history_dir = Path(history_dir)
+    """Manages JSON-based session history archives.
 
+    Receives its storage directory from the caller (typically ``ProjectPaths.history_dir``),
+    ensuring all path decisions are centralized in ``ProjectPaths``.
+    """
+
+    def __init__(self, history_dir: str | Path) -> None:
+        """Initialize with an explicit history directory.
+
+        Args:
+            history_dir: Path to the directory for session history files.
+                Typically ``ProjectPaths.history_dir``.
+        """
+        self.history_dir = Path(history_dir)
         try:
             self.history_dir.mkdir(parents=True, exist_ok=True)
         except Exception:
@@ -41,29 +35,10 @@ class HistoryManager:
             self.history_dir = Path(".history")
             self.history_dir.mkdir(parents=True, exist_ok=True)
 
-    def configure_project_dir(self, project_root: str | Path) -> None:
-        """切换 History 目录到项目专属路径。
-
-        调用后，会话历史文件将写入：
-        ~/.mini-opencode/projects/{project_slug}/history/
-
-        Args:
-            project_root: 项目根目录路径
-        """
-        root_path = Path(project_root).resolve()
-        slug = _project_slug(root_path)
-        self.history_dir = (
-            Path.home() / ".mini-opencode" / "projects" / slug / "history"
-        )
-        try:
-            self.history_dir.mkdir(parents=True, exist_ok=True)
-        except Exception:
-            pass  # 保持当前目录不变
-
     def save_session(
         self,
         messages: list[BaseMessage],
-        session_id: str | None = None,
+        session_id: SessionId | None = None,
         project_root: str | Path | None = None,
     ) -> str:
         if not session_id:
@@ -117,7 +92,7 @@ class HistoryManager:
 
         return sorted(sessions, key=lambda x: x["mtime"], reverse=True)
 
-    def load_session(self, session_id: str) -> list[BaseMessage]:
+    def load_session(self, session_id: SessionId) -> list[BaseMessage]:
         filepath = self.history_dir / f"{session_id}.json"
         if not filepath.exists():
             # Try as full path

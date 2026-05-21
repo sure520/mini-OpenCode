@@ -18,17 +18,27 @@ from .ids import SessionId, generate_session_id
 class Session:
     """Core session data model — the single source of truth for session state.
 
+    Replaces the previous ad-hoc ``Dict[str, Any]`` and bare ``str`` patterns.
+    Provides enough data to support OpenCode-style session management
+    (date grouping, search, rename, pin/unpin).
+
     Attributes:
         id: The session identifier (equivalent to LangGraph ``thread_id``).
+        title: Human-readable title (extracted from first user message by default).
         project_root: Absolute path to the project directory.
         created_at: When the session was created.
+        updated_at: When the session was last active.
         is_resuming: True when this session reuses a previous session ID.
+        is_pinned: Whether the session is pinned to the top of the list.
     """
 
     id: SessionId
+    title: str = ""
     project_root: str = ""
     created_at: datetime = field(default_factory=datetime.now)
+    updated_at: datetime = field(default_factory=datetime.now)
     is_resuming: bool = False
+    is_pinned: bool = False
 
     # ---- Serialisation ----
 
@@ -36,9 +46,12 @@ class Session:
         """Convert session to dictionary representation."""
         return {
             "id": self.id,
+            "title": self.title,
             "project_root": self.project_root,
             "created_at": self.created_at.isoformat(),
+            "updated_at": self.updated_at.isoformat(),
             "is_resuming": self.is_resuming,
+            "is_pinned": self.is_pinned,
         }
 
     @classmethod
@@ -49,11 +62,21 @@ class Session:
             created_at = datetime.fromisoformat(created_at)
         elif created_at is None:
             created_at = datetime.now()
+
+        updated_at = data.get("updated_at")
+        if isinstance(updated_at, str):
+            updated_at = datetime.fromisoformat(updated_at)
+        elif updated_at is None:
+            updated_at = created_at or datetime.now()
+
         return cls(
             id=data["id"],
+            title=data.get("title", ""),
             project_root=data.get("project_root", ""),
             created_at=created_at,
+            updated_at=updated_at,
             is_resuming=data.get("is_resuming", False),
+            is_pinned=data.get("is_pinned", False),
         )
 
     # ---- LangGraph adapter ----
