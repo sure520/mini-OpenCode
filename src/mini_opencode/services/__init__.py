@@ -3,6 +3,7 @@
 from .agent_service import AgentService
 from .memory_service import MemoryService
 from .message_service import MessageService
+from .model_gateway import ModelGateway, get_model_gateway
 from .tool_service import ToolService
 
 # Tiered memory system
@@ -36,7 +37,9 @@ __all__ = [
     'AgentService',
     'MemoryService',
     'MessageService',
+    'ModelGateway',
     'ToolService',
+    'get_model_gateway',
     # Tiered memory types
     'Memory',
     'MemoryTier',

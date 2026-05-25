@@ -639,6 +639,42 @@ class MultiModalProcessor:
             for block in content
         )
 
+    def has_images(
+        self,
+        image_paths: list[str | Path] | None = None,
+        image_base64_list: list[tuple[str, str]] | None = None,
+    ) -> bool:
+        """Check if request contains images based on input parameters.
+
+        Args:
+            image_paths: List of image file paths.
+            image_base64_list: List of (filename, base64_data) tuples.
+
+        Returns:
+            True if any images are provided.
+        """
+        return bool(image_paths or image_base64_list)
+
+    def get_required_capability(
+        self,
+        text: str = "",
+        image_paths: list[str | Path] | None = None,
+        image_base64_list: list[tuple[str, str]] | None = None,
+    ) -> str:
+        """Determine required model capability based on input.
+
+        Args:
+            text: Input text.
+            image_paths: List of image file paths.
+            image_base64_list: List of (filename, base64_data) tuples.
+
+        Returns:
+            "text" or "multimodal" indicating required capability.
+        """
+        if image_paths or image_base64_list:
+            return "multimodal"
+        return "text"
+
 
 # ==================== Singleton Management ====================
 

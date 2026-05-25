@@ -12,7 +12,7 @@ from mini_opencode.agents.middleware import MemoryMiddleware
 from mini_opencode.agents.subagents_workflow import _get_platform_info
 from mini_opencode.config import get_config_section
 from mini_opencode.logging_config import get_agent_logger
-from mini_opencode.models import init_chat_model
+from mini_opencode.models import init_chat_model, get_model_for_request
 from mini_opencode.prompts import apply_prompt_template
 from mini_opencode.prompts.templates.prompts import SUMMARY_TEMPLATE
 from mini_opencode.services.memory.tiered_memory import TieredMemoryManager
@@ -54,6 +54,7 @@ def create_coding_agent(
     checkpointer: BaseCheckpointSaver | None = None,
     memory_service: MemoryService | None = None,
     tiered_memory: TieredMemoryManager | None = None,
+    agent_mode: str = "coding",
     **kwargs: Any,
 ) -> Any:
     """Create a coding agent.
@@ -63,6 +64,7 @@ def create_coding_agent(
         checkpointer: Checkpointer to use for the agent.
         memory_service: Memory service for long-term memory operations.
         tiered_memory: Tiered memory manager for dynamic memory retrieval.
+        agent_mode: Agent mode (coding, debugger, tester, manager).
         **kwargs: Additional keyword arguments to pass to the agent.
 
     Returns:
@@ -70,10 +72,10 @@ def create_coding_agent(
     """
     log = get_agent_logger()
 
-    # Initialize model
-    model = init_chat_model()
+    # Initialize model - use gateway if enabled, otherwise legacy mode
+    model = get_model_for_request(agent_mode=agent_mode, has_images=False)
     model_name = getattr(model, 'model_name', None) or getattr(model, 'model', None) or str(type(model).__name__)
-    log.info("model_initialized", model=str(model_name))
+    log.info("model_initialized", model=str(model_name), agent_mode=agent_mode)
 
     # Initialize memory service if not provided
     if memory_service is None:

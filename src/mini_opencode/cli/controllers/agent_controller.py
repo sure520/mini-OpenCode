@@ -220,6 +220,7 @@ class AgentController:
                 checkpointer=self._session.checkpointer,
                 memory_service=self._memory_service,
                 tiered_memory=self._tiered_memory,
+                agent_mode="coding",
             )
         except Exception as e:
             self._log.error("agent_load_failed", error=str(e))

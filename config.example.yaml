@@ -1,4 +1,96 @@
 models:
+  # Model Gateway Configuration (推荐)
+  # 启用网关后，将使用 LiteLLM Router 进行智能路由
+  gateway:
+    enabled: true                              # 设为 true 启用模型网关
+    strategy: "simple-shuffle"                 # 路由策略: simple-shuffle | latency-based-routing | cost-based-routing
+    retry_config:
+      max_retries: 3                           # 最大重试次数
+      retry_after: 5                           # 重试间隔(秒)
+    timeout: 60                                # 请求超时(秒)
+
+  # 模型池配置 - 按能力分类
+  model_pool:
+    # 文本专用模型 (不支持图片)
+    text_models:
+      - name: "deepseek-chat"
+        model: "deepseek/deepseek-chat"
+        api_key: $DEEPSEEK_API_KEY
+        api_base: "https://api.deepseek.com"
+        capabilities: ["text"]
+        weight: 1.0
+        priority: 1
+        temperature: 0
+        max_tokens: 8192
+
+      - name: "doubao-seed"
+        model: "openai/doubao-seed-1-8-251228"
+        api_key: $ARK_API_KEY
+        api_base: "https://ark.cn-beijing.volces.com/api/v3"
+        capabilities: ["text"]
+        weight: 0.8
+        priority: 2
+        temperature: 0
+        max_tokens: 8192
+
+      - name: "kimi-k2.5"
+        model: "openai/kimi-k2.5"
+        api_key: $KIMI_API_KEY
+        api_base: "https://api.moonshot.cn/v1"
+        capabilities: ["text"]
+        weight: 0.8
+        priority: 3
+        temperature: 1
+        max_tokens: 8192
+
+    # 多模态模型 (支持图片理解)
+    multimodal_models:
+      - name: "kimi-vl"
+        model: "openai/kimi-vl"
+        api_key: $KIMI_API_KEY
+        api_base: "https://api.moonshot.cn/v1"
+        capabilities: ["text", "image"]
+        weight: 1.0
+        priority: 1
+        temperature: 0.3
+        max_tokens: 8192
+
+      - name: "qwen-vl-max"
+        model: "openai/qwen-vl-max"
+        api_key: $DASHSCOPE_API_KEY
+        api_base: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+        capabilities: ["text", "image"]
+        weight: 0.9
+        priority: 2
+        temperature: 0
+        max_tokens: 8192
+
+  # 智能体模式配置
+  agent_modes:
+    coding:
+      primary_model: "deepseek-chat"           # 主模型
+      fallback_models: ["doubao-seed", "kimi-k2.5"]  # 备用模型
+      multimodal_fallback: "kimi-vl"           # 多模态备用模型
+      temperature: 0
+
+    debugger:
+      primary_model: "deepseek-chat"
+      fallback_models: ["kimi-k2.5"]
+      multimodal_fallback: "kimi-vl"
+      temperature: 0.3
+
+    tester:
+      primary_model: "deepseek-chat"
+      fallback_models: ["doubao-seed"]
+      multimodal_fallback: "kimi-vl"
+      temperature: 0
+
+    manager:
+      primary_model: "kimi-vl"                 # Manager 默认使用多模态模型
+      fallback_models: ["deepseek-chat", "doubao-seed"]
+      temperature: 0.1
+
+  # 传统配置 (网关禁用时使用)
   chat_model:
     type: deepseek
     model: 'deepseek-chat'
@@ -9,24 +101,15 @@ models:
     max_tokens: 8192
     timeout: 60
     max_retries: 3
-    # type: kimi
-    # model: 'kimi-k2.5'
-    # api_base: 'https://api.moonshot.cn/v1'
-    # api_key: $KIMI_API_KEY
-    # temperature: 1
-    # top_p: 0.95
-    # max_tokens: 8192
-    # timeout: 60
-    # max_retries: 3
-    # type: doubao
-    # model: 'doubao-seed-1-8-251228'
-    # api_base: 'https://ark.cn-beijing.volces.com/api/v3'
-    # api_key: $ARK_API_KEY
-    # temperature: 0
-    # top_p: 1.0
-    # max_tokens: 8192
-    # timeout: 60
-    # max_retries: 3
+
+  # VLM 专用配置 (传统模式下使用)
+  vlm_model:
+    type: kimi
+    model: 'kimi-vl'
+    api_base: 'https://api.moonshot.cn/v1'
+    api_key: $KIMI_API_KEY
+    temperature: 0.3
+    max_tokens: 8192
 
 memory:
   enabled: true

@@ -2,9 +2,10 @@
 
 This module provides:
 1. init_chat_model() - Initialize model based on config
-2. init_vlm_model() - Initialize vision-capable model
-3. is_vlm_model() - Check if model supports vision
-4. get_model_info() - Get current model capabilities
+2. init_chat_model_with_gateway() - Initialize model via gateway with capability routing
+3. init_vlm_model() - Initialize vision-capable model
+4. is_vlm_model() - Check if model supports vision
+5. get_model_info() - Get current model capabilities
 """
 
 from langchain_core.language_models import BaseChatModel
@@ -173,6 +174,41 @@ def _init_vlm_from_config() -> BaseChatModel | None:
         return None
 
 
+def init_chat_model_with_gateway(
+    agent_mode: str = "coding",
+    has_images: bool = False,
+) -> BaseChatModel:
+    """Initialize chat model via model gateway with capability-aware routing.
+
+    The gateway uses LiteLLM Router for intelligent routing, load balancing,
+    and failover. It automatically selects models based on required capabilities.
+
+    Args:
+        agent_mode: Agent mode (coding, debugger, tester, manager).
+        has_images: Whether the request contains images.
+
+    Returns:
+        BaseChatModel: An instance of a LangChain chat model.
+
+    Raises:
+        ValueError: If gateway is not configured or no capable model found.
+    """
+    from mini_opencode.services.model_gateway import get_model_gateway
+
+    gateway_config = get_config_section(["models", "gateway"]) or {}
+    if not gateway_config.get("enabled", False):
+        raise ValueError(
+            "Model gateway is not enabled. Set `models.gateway.enabled: true` in config.yaml "
+            "or use init_chat_model() for legacy mode."
+        )
+
+    gateway = get_model_gateway()
+    return gateway.get_model_for_request(
+        agent_mode=agent_mode,
+        has_images=has_images,
+    )
+
+
 def init_vlm_model() -> BaseChatModel | None:
     """Initialize a dedicated VLM model for multi-modal tasks.
 
@@ -197,6 +233,43 @@ def init_vlm_model() -> BaseChatModel | None:
         return init_chat_model()
 
     return None
+
+
+def is_gateway_enabled() -> bool:
+    """Check if model gateway is enabled in configuration.
+
+    Returns:
+        True if gateway is enabled, False otherwise.
+    """
+    gateway_config = get_config_section(["models", "gateway"]) or {}
+    return bool(gateway_config.get("enabled", False))
+
+
+def get_model_for_request(
+    agent_mode: str = "coding",
+    has_images: bool = False,
+    vlm_enabled: bool = False,
+) -> BaseChatModel:
+    """Get appropriate model based on request content and configuration.
+
+    This is a convenience function that automatically selects between
+    gateway mode and legacy mode based on configuration.
+
+    Args:
+        agent_mode: Agent mode (coding, debugger, tester, manager).
+        has_images: Whether the request contains images.
+        vlm_enabled: Legacy VLM mode flag (used when gateway is disabled).
+
+    Returns:
+        BaseChatModel: An instance of a LangChain chat model.
+    """
+    if is_gateway_enabled():
+        return init_chat_model_with_gateway(
+            agent_mode=agent_mode,
+            has_images=has_images,
+        )
+    else:
+        return init_chat_model(vlm_enabled=vlm_enabled or has_images)
 
 
 if __name__ == "__main__":

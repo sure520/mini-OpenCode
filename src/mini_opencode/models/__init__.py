@@ -1,4 +1,9 @@
-from .chat_model import init_chat_model
+from .chat_model import (
+    get_model_for_request,
+    init_chat_model,
+    init_chat_model_with_gateway,
+    is_gateway_enabled,
+)
 from .ids import (
     Mem0Id,
     MemoryId,
