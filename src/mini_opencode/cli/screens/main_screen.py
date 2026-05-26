@@ -24,6 +24,7 @@ from mini_opencode.cli.components.toad import (
     ToadPrompt,
 )
 from mini_opencode.cli.components.chat.chat_input import parse_image_paths
+from mini_opencode.services.message_processor import MessageProcessingResult
 
 
 class ProjectDirectoryTree(DirectoryTree):
@@ -160,13 +161,17 @@ class MainScreen(Screen):
             app.command_controller.handle_slash_command(user_input)
             return
 
-        user_message = await self._build_user_message(user_input, image_paths)
-        if user_message is None:
+        # Use unified message processor
+        result = await self._process_user_input(user_input, image_paths)
+        if result is None:
             return
 
         app.is_generating = True
         worker = app.run_worker(
-            app.agent_controller.handle_user_input(user_message)
+            app.agent_controller.handle_user_input(
+                result.message,
+                model=result.model,
+            )
         )
         app._current_worker = worker
 
@@ -182,21 +187,39 @@ class MainScreen(Screen):
             conv = self.query_one("#toad-conversation", ToadConversation)
             conv.add_agent_response("**Operation cancelled by user.**")
 
-    async def _build_user_message(
+    async def _process_user_input(
         self, text: str, image_paths: list[str]
-    ) -> HumanMessage | None:
-        if not image_paths:
-            return HumanMessage(content=text)
-        try:
-            from mini_opencode.services.multimodal import get_multimodal_processor
+    ) -> MessageProcessingResult | None:
+        """Process user input using unified message processor.
 
-            processor = get_multimodal_processor()
-            content = await processor.process_input(
-                text=text, image_paths=image_paths
+        Args:
+            text: User input text.
+            image_paths: List of image file paths.
+
+        Returns:
+            MessageProcessingResult or None if processing fails.
+        """
+        try:
+            from mini_opencode.services.message_processor import get_message_processor
+
+            processor = get_message_processor()
+            agent_mode = getattr(self.app.agent_controller, '_mode', 'coding')
+            return await processor.process_input(
+                text=text,
+                image_paths=image_paths,
+                agent_mode=agent_mode,
             )
-            return HumanMessage(content=content)
-        except Exception:
-            return HumanMessage(content=text)
+        except Exception as e:
+            # Fallback to simple message
+            from mini_opencode.logging_config import get_agent_logger
+            log = get_agent_logger()
+            log.error("message_processing_failed", error=str(e))
+            return MessageProcessingResult(
+                message=HumanMessage(content=text),
+                model=None,
+                has_images=False,
+                model_name="fallback",
+            )
 
     # ------------------------------------------------------------------
     # Generating state passthrough

@@ -15,6 +15,7 @@ import traceback
 from pathlib import Path
 from typing import Any, AsyncIterator
 
+from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import (
     AIMessage,
     AIMessageChunk,
@@ -261,11 +262,23 @@ class AgentController:
 
     # ==================== User Input Handling ====================
 
-    async def handle_user_input(self, user_message: HumanMessage) -> None:
-        """Handle user input - dispatches to single-agent or workflow mode."""
+    async def handle_user_input(
+        self,
+        user_message: HumanMessage,
+        model: BaseChatModel | None = None,
+    ) -> None:
+        """Handle user input - dispatches to single-agent or workflow mode.
+
+        Args:
+            user_message: The user's message.
+            model: Optional model to use for this request (overrides default).
+        """
         self._cancelled = False
         self._current_user_message = user_message
         self._current_ai_message = None
+
+        # Store the model override for this request
+        self._request_model = model
 
         # Sanitize checkpoint: fix any incomplete tool_call sequences
         # left over from a previous cancelled session.
@@ -331,6 +344,20 @@ class AgentController:
         streaming_ai_shown: bool = False
         stream_start = datetime.datetime.now()
         self._log.info("llm_stream_started")
+
+        # Dynamic model override: temporarily swap the agent's model
+        # if a request-specific model was provided (e.g., for multimodal).
+        original_model = None
+        request_model = getattr(self, '_request_model', None)
+        if request_model is not None:
+            original_model = self._coding_agent.model
+            self._coding_agent.model = request_model
+            model_name = (
+                getattr(request_model, 'model_name', None)
+                or getattr(request_model, 'model', None)
+                or str(type(request_model).__name__)
+            )
+            self._log.info("model_overridden", model=str(model_name))
 
         try:
             async for event_type, chunk in self._coding_agent.astream(
@@ -434,6 +461,11 @@ class AgentController:
         except asyncio.CancelledError:
             self._cancelled = True
             self.is_generating = False
+        finally:
+            # Restore original model if it was overridden
+            if original_model is not None:
+                self._coding_agent.model = original_model
+                self._log.info("model_restored")
 
         elapsed = (datetime.datetime.now() - stream_start).total_seconds()
         self._log.info("llm_stream_completed", elapsed_seconds=round(elapsed, 2))
