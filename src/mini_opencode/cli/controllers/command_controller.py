@@ -99,7 +99,7 @@ class CommandController:
         Reads thread entries from the SqliteSaver checkpointer (not the
         legacy HistoryManager JSON files).
         """
-        reader = SessionHistoryReader(self.agent_controller._session.checkpointer)
+        reader = SessionHistoryReader(self.agent_controller.session_manager.checkpointer)
         entries = reader.list_threads()
         conv = self._conv()
 
@@ -132,7 +132,7 @@ class CommandController:
         conv = self._conv()
         try:
             await self.agent_controller.save_current_history()
-            reader = SessionHistoryReader(self.agent_controller._session.checkpointer)
+            reader = SessionHistoryReader(self.agent_controller.session_manager.checkpointer)
             messages = reader.get_messages(session_id)
             if not messages:
                 conv.add_shell_result(f"Session {session_id} has no messages.")
@@ -158,12 +158,12 @@ class CommandController:
         ac = self.agent_controller
 
         if not args or args[0] == "status":
-            conv.add_shell_result(f"Current agent mode: {ac._mode}")
+            conv.add_shell_result(f"Current agent mode: {ac.mode}")
             return
 
         subcmd = args[0].lower()
         if subcmd == "on":
-            if ac._mode == "workflow":
+            if ac.mode == "workflow":
                 conv.add_shell_result("Already in workflow mode.")
                 return
             result = ac.toggle_mode()
@@ -172,7 +172,7 @@ class CommandController:
             else:
                 conv.add_shell_result(result)
         elif subcmd == "off":
-            if ac._mode == "single":
+            if ac.mode == "single":
                 conv.add_shell_result("Already in single-agent mode.")
                 return
             result = ac.toggle_mode()
@@ -191,8 +191,8 @@ class CommandController:
         subcmd = args[0].lower() if args else "stats"
 
         if subcmd == "stats":
-            if ac._tiered_memory:
-                stats = ac._tiered_memory.get_stats()
+            if ac.tiered_memory:
+                stats = ac.tiered_memory.get_stats()
                 conv.add_shell_result("Memory System: Tiered")
                 conv.add_shell_result(
                     f"  Short-term: {stats['short_term_count']}"
@@ -205,14 +205,14 @@ class CommandController:
                 lt_status = "enabled" if stats['long_term_enabled'] else "disabled"
                 conv.add_shell_result(f"  Long-term:  {lt_status}")
                 conv.add_shell_result(f"  User ID:    {stats['user_id']}")
-            elif ac._memory_service:
-                status = "enabled" if ac._memory_service.is_enabled else "disabled"
+            elif ac.memory_service:
+                status = "enabled" if ac.memory_service.is_enabled else "disabled"
                 conv.add_shell_result(f"Memory System: Flat ({status})")
             else:
                 conv.add_shell_result("Memory System: Not initialized")
         elif subcmd == "clear":
-            if ac._tiered_memory:
-                ac._tiered_memory.clear_session()
+            if ac.tiered_memory:
+                ac.tiered_memory.clear_session()
                 conv.add_shell_result("Short-term memory cleared.")
             else:
                 conv.add_shell_result("No tiered memory to clear.")
@@ -224,8 +224,8 @@ class CommandController:
         conv = self._conv()
         ac = self.agent_controller
 
-        if ac._sandbox_manager:
-            stats = ac._sandbox_manager.get_stats()
+        if ac.sandbox_manager:
+            stats = ac.sandbox_manager.get_stats()
             conv.add_shell_result("Sandbox Status:")
             conv.add_shell_result(f"  Enabled:   {stats['enabled']}")
             conv.add_shell_result(f"  Provider:  {stats['provider']}")

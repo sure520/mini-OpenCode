@@ -860,7 +860,7 @@ def reset_metrics_collector() -> None:
 
 
 # Re-export types for convenience
-from .types import (
+from mini_opencode.models.evaluation import (
     EvaluationSnapshot,
     HealthStatus,
     MetricCategory,

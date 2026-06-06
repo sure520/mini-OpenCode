@@ -10,9 +10,7 @@ All message output is routed through ToadConversation's block system.
 
 import asyncio
 import datetime
-import re
 import traceback
-from pathlib import Path
 from typing import Any, AsyncIterator
 
 from langchain_core.language_models import BaseChatModel
@@ -30,7 +28,7 @@ from mini_opencode.agents import create_coding_agent
 from mini_opencode.agents.middleware.message_validation import fix_incomplete_tool_calls
 from mini_opencode.agents.state import MultiAgentState
 from mini_opencode.agents.subagents_workflow import SubagentsWorkflowRunner
-from mini_opencode.agents.types import CoordinationState, TaskStatus
+from mini_opencode.agents.types import CoordinationState
 from mini_opencode.agents.workflow import CodingWorkflowRunner, compile_coding_workflow
 from mini_opencode.cli.components.toad import (
     PlanView,
@@ -38,10 +36,6 @@ from mini_opencode.cli.components.toad import (
     ToadConversation,
 )
 from mini_opencode.cli.components.workflow import WorkflowView
-from mini_opencode.cli.components.toad.toad_block import (
-    AgentResponseBlock,
-    ToolCallBlock,
-)
 from mini_opencode.config import (
     get_config_section,
     set_active_chat_model,
@@ -60,6 +54,9 @@ from mini_opencode.services.multimodal import get_multimodal_processor
 from mini_opencode.tools.mcp.mcp_manager import get_mcp_manager
 from mini_opencode.tools.sandbox.manager import SandboxManager, get_sandbox_manager
 
+from .streaming_handler import StreamingHandler
+from .tool_call_handler import ToolCallHandler
+
 
 class AgentController:
     """Controller for managing the AI agent and its interactions.
@@ -72,8 +69,6 @@ class AgentController:
         self.app = app
         self._coding_agent = None
         self._mcp_tools: list[Any] = []
-        self._terminal_tool_calls: list[str] = []
-        self._file_modification_tool_calls: dict[str, str] = {}
         self._session = SessionManager(project.root_dir)
         self._cancelled = False
         self._mcp_manager = get_mcp_manager()
@@ -98,6 +93,10 @@ class AgentController:
         # Multi-modal processor
         self._multimodal_processor = get_multimodal_processor()
 
+        # Delegated handlers (created during init_agent)
+        self._stream_handler: StreamingHandler | None = None
+        self._tool_handler: ToolCallHandler | None = None
+
     @property
     def is_generating(self) -> bool:
         """Check if the agent is currently generating."""
@@ -111,11 +110,51 @@ class AgentController:
         if hasattr(self.app, "is_generating"):
             self.app.is_generating = value
 
+    # Public read-only accessors for subsystems (used by CommandController)
+
+    @property
+    def mode(self) -> str:
+        """Current agent mode: 'single', 'workflow', or 'subagents'."""
+        return self._mode
+
+    @property
+    def tiered_memory(self) -> 'TieredMemoryManager | None':
+        """Tiered memory manager (None if flat memory is active)."""
+        return self._tiered_memory
+
+    @property
+    def memory_service(self) -> 'MemoryService | None':
+        """Flat memory service (None if tiered memory is active)."""
+        return self._memory_service
+
+    @property
+    def sandbox_manager(self) -> 'SandboxManager | None':
+        """Sandbox manager (None if sandbox is disabled)."""
+        return self._sandbox_manager
+
+    @property
+    def session_manager(self) -> 'SessionManager':
+        """The SessionManager for this agent."""
+        return self._session
+
     # ==================== Conversation Helper ====================
 
     def _conv(self) -> ToadConversation:
         """Get the ToadConversation widget from the app."""
         return self.app.query_one("#toad-conversation", ToadConversation)
+
+    def _ensure_handlers(self) -> None:
+        """Lazily initialize StreamingHandler and ToolCallHandler."""
+        if self._stream_handler is None:
+            self._stream_handler = StreamingHandler(self._conv())
+        if self._tool_handler is None:
+            self._tool_handler = ToolCallHandler(
+                self._conv(),
+                self._log,
+                get_plan_view=self._try_get_plan_view,
+            )
+        assert self._stream_handler is not None
+        assert self._tool_handler is not None
 
     # ==================== Init ====================
 
@@ -230,6 +269,14 @@ class AgentController:
             self.app.exit(1)
             return
 
+        # Create delegated handlers now that ToadConversation is mounted
+        self._stream_handler = StreamingHandler(self._conv())
+        self._tool_handler = ToolCallHandler(
+            self._conv(),
+            self._log,
+            get_plan_view=self._try_get_plan_view,
+        )
+
         # --- Auto-resume: restore previous session if resuming ---
         if self._session.is_resuming:
             messages = await self._session.load_messages(self._coding_agent)
@@ -326,7 +373,7 @@ class AgentController:
         LangGraph ``stream_mode=["messages", "updates"]`` fires BOTH
         streaming chunks (``messages``) and complete node outputs
         (``updates``).  To avoid showing the same AI text twice we
-        track ``_streaming_ai_shown``: when the streaming phase has
+        track ``streaming_ai_shown``: when the streaming phase has
         already rendered the content, the ``updates`` phase only
         processes tool-calls (which are NOT present in chunks).
         """
@@ -336,17 +383,16 @@ class AgentController:
             )
             return
 
+        self._ensure_handlers()
         conv = self._conv()
-        current_ai_message: AIMessageChunk | None = None
-        agent_block: AgentResponseBlock | None = None
-        # Track whether we already displayed AI content via streaming.
-        # If True, the ``updates`` handler will NOT create another block.
-        streaming_ai_shown: bool = False
+        stream_handler = self._stream_handler
+        assert stream_handler is not None
+        tool_handler = self._tool_handler
+        assert tool_handler is not None
         stream_start = datetime.datetime.now()
         self._log.info("llm_stream_started")
 
-        # Dynamic model override: temporarily swap the agent's model
-        # if a request-specific model was provided (e.g., for multimodal).
+        # Dynamic model override
         original_model = None
         request_model = getattr(self, '_request_model', None)
         if request_model is not None:
@@ -373,27 +419,10 @@ class AgentController:
                 if event_type == "messages":
                     message_chunk, _ = chunk
                     if isinstance(message_chunk, AIMessageChunk):
-                        streaming_ai_shown = True
-                        # Extract the *incremental* text from this chunk
-                        # (not the accumulated text).  MarkdownStream
-                        # expects token-by-token input.
-                        incremental_text = message_chunk.content or ""
-                        if current_ai_message is None:
-                            current_ai_message = message_chunk
-                            conv.add_agent_response(incremental_text)
-                        else:
-                            current_ai_message += message_chunk
-                            # Send only the incremental chunk to MarkdownStream
-                            if incremental_text:
-                                await conv.stream_agent_chunk(incremental_text)
+                        await stream_handler.process_token_chunk(message_chunk)
 
                 elif event_type == 'updates':
-                    current_ai_message = None
-                    agent_block = None
-                    # NOTE: Do NOT reset streaming_ai_shown here!
-                    # It must remain True so the updates handler can
-                    # skip the duplicate content.  Reset happens at the
-                    # END of this block, after all messages are processed.
+                    stream_handler.reset_for_next_node()
 
                     for role, node_output in chunk.items():
                         if self._cancelled:
@@ -408,40 +437,29 @@ class AgentController:
                             await asyncio.sleep(0)
                             if isinstance(message, AIMessage):
                                 self._current_ai_message = message
-                                # Only add a new content block if the
-                                # streaming phase did NOT already show
-                                # this text (e.g. when there were only
-                                # tool-calls and no visible content).
-                                if message.content and not streaming_ai_shown:
+                                if message.content and stream_handler.should_show_content:
                                     conv.add_agent_response(message.content)
                                     self._log.info(
                                         "ai_response",
                                         content_length=len(message.content),
                                         streamed=False,
                                     )
-                                elif streaming_ai_shown:
+                                elif stream_handler.streaming_ai_shown:
                                     self._log.info(
                                         "ai_response",
                                         content_length=len(message.content),
                                         streamed=True,
                                     )
-                                # Process tool-calls – they are
-                                # NOT included in AIMessageChunk stream.
                                 if message.tool_calls:
-                                    # Converted invalid calls (from middleware)
-                                    # are displayed as error blocks, not as
-                                    # normal ToolCallBlocks.
                                     converted_ids: list[str] = (
                                         message.additional_kwargs.get(
                                             "_converted_invalid_ids", []
                                         )
-                                    )  # type: ignore[assignment]
+                                    )
                                     if converted_ids:
-                                        self._process_invalid_tool_calls(
-                                            converted_ids, message, conv
+                                        tool_handler.process_invalid_tool_calls(
+                                            converted_ids, message
                                         )
-                                        # Exclude converted ids from normal
-                                        # ToolCallBlock processing.
                                         valid_ids = set(converted_ids)
                                         saved_tc = message.tool_calls
                                         message.tool_calls = [
@@ -449,20 +467,17 @@ class AgentController:
                                             if tc.get("id") not in valid_ids
                                         ]
                                         if message.tool_calls:
-                                            self._process_tool_call_message(message)
+                                            tool_handler.process_tool_call_message(message)
                                         message.tool_calls = saved_tc
                                     else:
-                                        self._process_tool_call_message(message)
+                                        tool_handler.process_tool_call_message(message)
                             elif isinstance(message, ToolMessage):
-                                self._process_tool_message(message)
+                                tool_handler.process_tool_message(message)
 
-                    # NOW reset for the next node
-                    streaming_ai_shown = False
         except asyncio.CancelledError:
             self._cancelled = True
             self.is_generating = False
         finally:
-            # Restore original model if it was overridden
             if original_model is not None:
                 self._coding_agent.model = original_model
                 self._log.info("model_restored")
@@ -561,16 +576,8 @@ class AgentController:
 
         Uses ``stream_mode=["messages", "updates"]`` dual-stream to
         provide both token-by-token AI output and node-completion events.
-
-        Streaming strategy (mirrors ``_handle_single_agent_input``):
-
-        - **messages** events: ``AIMessageChunk`` tokens are rendered
-          in real-time via ``MarkdownStream`` so the user sees the
-          supervisor's thinking as it happens.
-        - **updates** events: Complete node outputs are processed for
-          progress display (subagent calls), tool-call extraction,
-          and final-state tracking.  The ``streaming_ai_shown`` flag
-          prevents duplicate content display.
+        Streaming is delegated to ``StreamingHandler`` (shared with
+        single-agent mode).
 
         HITL flow:
         1. Stream until interrupt is detected in an ``updates`` chunk
@@ -579,7 +586,10 @@ class AgentController:
         4. Resume the workflow with ``Command(resume=answer)``
         5. Continue streaming (supports multi-round questions)
         """
+        self._ensure_handlers()
         conv = self._conv()
+        stream_handler = self._stream_handler
+        assert stream_handler is not None
 
         if self._subagents_runner is None:
             max_iter = get_config_section(['workflow', 'max_fix_iterations'])
@@ -593,7 +603,6 @@ class AgentController:
                 conv.add_agent_response(f"Subagents runner init failed: {e}")
                 return
 
-        # Memory context (same pattern as workflow mode).
         memory_context = await self._get_memory_context_async(user_message.content)
         memory_user_id = get_config_section(['memory', 'user_id'])
         memory_user_id = (
@@ -614,25 +623,8 @@ class AgentController:
             "recursion_limit": 75,
         }
 
-        # Use a loop-based approach so that any number of HITL
-        # interrupts can be handled (not just 2 levels).
-        #
-        # Each iteration picks the appropriate async generator:
-        #   - First iteration: stream_run()
-        #   - Subsequent iterations: resume_run(answer)
-        #
-        # When an interrupt is encountered, we render a QuestionCard,
-        #   wait for the user's answer, then start a new resume_run()
-        #   iteration in the next loop cycle.
         current_stream: AsyncIterator[tuple[str, Any]] | None = None
         resume_answer: str | None = None
-        # Track whether the streaming phase already rendered AI
-        # content for the current node.  Prevents the updates phase
-        # from creating a duplicate content block.
-        streaming_ai_shown: bool = False
-        # Track whether ANY AI content was ever streamed during the
-        # entire workflow run.  Used to decide whether get_result()
-        # should display a final response or skip it.
         ever_streamed_ai: bool = False
 
         try:
@@ -640,9 +632,7 @@ class AgentController:
                 if self._cancelled:
                     break
 
-                # Pick the appropriate stream for this iteration
                 if current_stream is None:
-                    # Phase 1: initial stream
                     current_stream = self._subagents_runner.stream_run(
                         user_request=str(user_message.content),
                         user_id=memory_user_id,
@@ -650,14 +640,12 @@ class AgentController:
                         config=stream_config,
                     )
                 else:
-                    # Phase 2+: resume with user answer
                     current_stream = self._subagents_runner.resume_run(
                         thread_id=self._session.session_id,
                         user_answer=resume_answer,
                     )
                     resume_answer = None
 
-                # Iterate over the current stream
                 hit_interrupt = False
                 async for event_type, chunk in current_stream:
                     if self._cancelled:
@@ -666,56 +654,31 @@ class AgentController:
                     await asyncio.sleep(0)
 
                     if event_type == "messages":
-                        # Token-by-token streaming from the LLM
                         message_chunk, _ = chunk
                         if isinstance(message_chunk, AIMessageChunk):
-                            streaming_ai_shown = True
                             ever_streamed_ai = True
-                            incremental_text = message_chunk.content or ""
-                            if incremental_text:
-                                # First chunk creates the block;
-                                # subsequent chunks stream into it.
-                                if not self._current_ai_message:
-                                    self._current_ai_message = message_chunk
-                                    conv.add_agent_response(incremental_text)
-                                else:
-                                    self._current_ai_message += message_chunk
-                                    await conv.stream_agent_chunk(incremental_text)
+                            await stream_handler.process_token_chunk(message_chunk)
 
                     elif event_type == "updates":
-                        # Complete node output – only process progress
-                        # display and state tracking.  AI content was
-                        # already rendered by the messages phase above.
                         self._current_ai_message = None
 
                         if isinstance(chunk, dict) and "__interrupt__" in chunk:
-                            # HITL interrupt → render QuestionCard
                             answer = await self._handle_hitl_interrupt(chunk, conv)
                             if self._cancelled or answer is None:
                                 break
-
-                            # Prepare next iteration
                             resume_answer = answer
                             hit_interrupt = True
-                            break  # Exit inner loop
+                            break
 
-                        # Process progress display and state tracking.
-                        # AI content is NEVER re-displayed here.
-                        final_state = self._process_updates_chunk(
-                            chunk, conv,
-                        )
-                        # Reset for the next node
-                        streaming_ai_shown = False
+                        final_state = self._process_updates_chunk(chunk, conv)
+                        stream_handler.reset_for_next_node()
 
                 if self._cancelled:
                     break
 
-                # If we hit an interrupt, continue the outer loop
-                # to start a resume_run() with the answer.
                 if hit_interrupt:
                     continue
 
-                # Stream finished normally → exit outer loop
                 break
 
         except asyncio.CancelledError:
@@ -729,12 +692,6 @@ class AgentController:
         if self._cancelled:
             return
 
-        # Extract and display final result
-        # If the messages phase ever streamed AI content, the
-        # supervisor's final response is already visible in the
-        # chat – do NOT call add_agent_response again.
-        # Only display via get_result() as a fallback when no
-        # streaming ever occurred.
         if not ever_streamed_ai and final_state and not self._cancelled:
             result_text = self._subagents_runner.get_result(final_state)
             if result_text:
@@ -1016,40 +973,13 @@ class AgentController:
         return profile_name
 
     # ==================== Tool Call Handling ====================
+    # Delegated to ToolCallHandler; kept as thin wrappers for
+    # backward compatibility within this file.
 
     def _process_tool_call_message(self, message: AIMessage) -> None:
-        """Handle tool calls from the agent - add ToolCallBlock to conversation."""
-        if self._cancelled:
-            return
-        conv = self._conv()
-        plan_view = self._try_get_plan_view()
-
-        for tool_call in message.tool_calls:
-            if self._cancelled:
-                break
-            tool_name = tool_call["name"]
-            tool_args = tool_call["args"]
-            tool_id = tool_call.get("id")
-
-            self._log.info(
-                "tool_call",
-                tool=tool_name,
-                tool_id=tool_id,
-                args_preview=str(tool_args)[:500],
-            )
-
-            # Add tool call block to conversation
-            block = conv.add_tool_call(tool_name, tool_args, tool_id)
-
-            # Track terminal / file tool calls for result routing
-            if tool_name in {"bash", "tree", "grep", "ls"} and tool_id:
-                self._terminal_tool_calls.append(tool_id)
-            elif tool_name in {"write", "edit"} and tool_id:
-                self._file_modification_tool_calls[tool_id] = tool_args["path"]
-
-            # Update plan view for todo_write
-            if tool_name == "todo_write" and plan_view:
-                plan_view.update_from_todos(tool_args.get("todos", []))
+        self._ensure_handlers()
+        assert self._tool_handler is not None
+        self._tool_handler.process_tool_call_message(message)
 
     def _process_invalid_tool_calls(
         self,
@@ -1057,52 +987,14 @@ class AgentController:
         message: AIMessage,
         conv: ToadConversation,
     ) -> None:
-        """Display error blocks for invalid tool calls the middleware converted.
-
-        The middleware moved entries from ``invalid_tool_calls`` into
-        ``tool_calls`` and marked their ids in ``additional_kwargs``.
-        We show them as distinct ``InvalidToolCallBlock`` widgets.
-        """
-        if self._cancelled:
-            return
-        converted_set = set(converted_ids)
-        for tc in message.tool_calls:
-            if tc.get("id") not in converted_set:
-                continue
-            tool_name = tc.get("name", "unknown")
-            raw_args = str(tc.get("args", ""))
-            err = tc.get("error") or "Invalid tool call arguments"
-            conv.add_invalid_tool_call(tool_name, raw_args, err)
-            self._log.info(
-                "invalid_tool_call_displayed",
-                tool=tool_name,
-                args_preview=raw_args[:200],
-            )
+        self._ensure_handlers()
+        assert self._tool_handler is not None
+        self._tool_handler.process_invalid_tool_calls(converted_ids, message)
 
     def _process_tool_message(self, message: ToolMessage) -> None:
-        """Handle tool results - attach to ToolCallBlock."""
-        if self._cancelled:
-            return
-        conv = self._conv()
-        tool_call_id = message.tool_call_id
-        content_str = str(message.content)
-
-        self._log.info(
-            "tool_result",
-            tool_call_id=tool_call_id,
-            result_length=len(content_str),
-            status=message.status if hasattr(message, 'status') else None,
-        )
-
-        if tool_call_id:
-            # Route to the corresponding ToolCallBlock
-            conv.add_tool_result(tool_call_id, content_str)
-
-            # Clean up tracking lists
-            if tool_call_id in self._terminal_tool_calls:
-                self._terminal_tool_calls.remove(tool_call_id)
-            if tool_call_id in self._file_modification_tool_calls:
-                del self._file_modification_tool_calls[tool_call_id]
+        self._ensure_handlers()
+        assert self._tool_handler is not None
+        self._tool_handler.process_tool_message(message)
 
     def _try_get_workflow_view(self) -> WorkflowView | None:
         """Safely get the WorkflowView widget."""
@@ -1175,27 +1067,7 @@ class AgentController:
         self, tool_name: str, tool_args: dict[str, Any]
     ) -> str | None:
         """Format a tool call for display."""
-        if tool_name == "bash":
-            command = tool_args.get("command")
-            return f"$ {command}" if command else "$ bash"
-        if tool_name == "tree":
-            path = tool_args.get("path") or "."
-            max_depth = tool_args.get("max_depth")
-            depth_part = f" --max-depth={max_depth}" if max_depth is not None else ""
-            return f"$ tree {path}{depth_part}"
-        if tool_name == "grep":
-            pattern = tool_args.get("pattern")
-            path = tool_args.get("path")
-            parts: list[str] = ["$ grep"]
-            if pattern:
-                parts.append(str(pattern))
-            if path:
-                parts.append(str(path))
-            return " ".join(parts)
-        if tool_name == "ls":
-            path = tool_args.get("path") or "."
-            return f"$ ls {path}"
-        return None
+        return ToolCallHandler.format_tool_call_preview(tool_name, tool_args)
 
     # ==================== MCP & Config Watch ====================
 
@@ -1244,8 +1116,8 @@ class AgentController:
     def clear_session(self) -> None:
         """Reset the agent session — delegates to SessionManager."""
         self._log.info("session_cleared", old_session_id=self._session.session_id)
-        self._terminal_tool_calls = []
-        self._file_modification_tool_calls = {}
+        if self._tool_handler:
+            self._tool_handler.clear()
         self._session.start_new_session()
         self._current_user_message = None
         self._current_ai_message = None
@@ -1271,9 +1143,8 @@ class AgentController:
             config = {"configurable": {"thread_id": session_id}}
             await self._coding_agent.aupdate_state(config, {'messages': messages})
 
-        self._terminal_tool_calls = []
-        self._file_modification_tool_calls = {}
-        # Note: _session._session_id is set via start_new_session / init
+        if self._tool_handler:
+            self._tool_handler.clear()
         self._current_user_message = None
         self._current_ai_message = None
 

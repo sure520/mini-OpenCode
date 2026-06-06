@@ -61,7 +61,7 @@ class SessionManager:
         Args:
             project_root: Absolute path to the project directory.
         """
-        from mini_opencode.cli.history import HistoryManager  # deferred to avoid circular import
+        from mini_opencode.services.history_manager import HistoryManager  # deferred to avoid circular import
 
         self._project_root = Path(project_root).resolve()
         self._paths = ProjectPaths.from_root(self._project_root)

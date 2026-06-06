@@ -1,11 +1,8 @@
 """Services module for mini-OpenCode."""
 
-from .agent_service import AgentService
 from .memory_service import MemoryService
 from .message_processor import MessageProcessor, get_message_processor
-from .message_service import MessageService
 from .model_gateway import ModelGateway, get_model_gateway
-from .tool_service import ToolService
 
 # Tiered memory system
 from .memory import (
@@ -34,13 +31,9 @@ from .memory import (
 )
 
 __all__ = [
-    # Legacy services
-    'AgentService',
     'MemoryService',
     'MessageProcessor',
-    'MessageService',
     'ModelGateway',
-    'ToolService',
     'get_message_processor',
     'get_model_gateway',
     # Tiered memory types

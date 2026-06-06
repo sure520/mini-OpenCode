@@ -66,3 +66,12 @@ frontend/.yarn/build-state.yml
 frontend/.yarn/install-state.gz
 
 ai_reference/
+
+# Claude Code 私有本地配置
+.claude/settings.local.json
+.claude/cache/
+.claude/logs/
+.claude/.env
+.claude/secrets.json
+# 系统自动生成临时会话文件
+.claude/*.tmp
