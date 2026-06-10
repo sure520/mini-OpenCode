@@ -676,12 +676,19 @@ class TieredMemoryManager:
             metadata=memory.metadata,
         )
 
-    def get_memory_context(self, query: str, max_length: int = 2000) -> str:
+    def get_memory_context(
+        self,
+        query: str = "",
+        max_length: int = 2000,
+        max_tokens: int | None = None,
+    ) -> str:
         """Get formatted memory context for prompt injection.
 
         Args:
             query: The context query.
-            max_length: Maximum context string length.
+            max_length: Maximum context string character length (fallback).
+            max_tokens: Maximum tokens for the context. Uses ~4 chars per token
+                estimate when provided. Takes precedence over max_length.
 
         Returns:
             Formatted context string.
@@ -702,9 +709,10 @@ class TieredMemoryManager:
 
         context = "\n\n".join(context_parts)
 
-        # Truncate if needed
-        if len(context) > max_length:
-            context = context[: max_length - 3] + "..."
+        # Use token-based limit if provided, otherwise use character length
+        effective_max = max_tokens * 4 if max_tokens is not None else max_length
+        if len(context) > effective_max:
+            context = context[: effective_max - 3] + "..."
 
         return context
 

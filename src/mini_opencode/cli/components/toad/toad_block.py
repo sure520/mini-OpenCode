@@ -224,6 +224,7 @@ class ToolCallBlock(Static):
         self.tool_call_id = tool_call_id
         self._header_text = self._format_header(tool_name, tool_args)
         self._result_widgets: list[Widget] = []
+        self._is_streaming = False
 
     def compose(self) -> ComposeResult:
         yield ToolCallHeader(self._header_text)
@@ -235,6 +236,31 @@ class ToolCallBlock(Static):
 
     def action_toggle(self) -> None:
         self.toggle_class("-expanded")
+
+    def start_streaming(self) -> None:
+        """Mark this block as receiving streaming arg updates."""
+        self._is_streaming = True
+
+    def update_args(self, args: dict[str, Any]) -> None:
+        """Update the displayed tool arguments during streaming.
+
+        Rebuilds the header text from the latest partial arguments.
+        """
+        self.tool_args = args
+        self._header_text = self._format_header(self.tool_name, args)
+        try:
+            header = self.query_one(ToolCallHeader)
+            header.update(self._header_text)
+        except Exception:
+            pass
+
+    def finalize_streaming(self) -> None:
+        """Called when streaming tool call args are complete."""
+        self._is_streaming = False
+
+    @property
+    def is_streaming(self) -> bool:
+        return self._is_streaming
 
     def _format_header(self, name: str, args: dict[str, Any]) -> str:
         """Format a concise tool call header."""

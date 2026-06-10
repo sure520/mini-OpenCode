@@ -192,6 +192,54 @@ class CoordinationState:
 
 
 @dataclass
+class ErrorClassification:
+    """Classified error from self-healing code loop."""
+
+    category: str  # SYNTAX, TYPE, RUNTIME, etc.
+    confidence: float
+    summary: str
+    suggestion: str = ""
+    file_path: str | None = None
+    line_number: int | None = None
+    language: str = "unknown"
+    is_retryable: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "category": self.category,
+            "confidence": self.confidence,
+            "summary": self.summary,
+            "suggestion": self.suggestion,
+            "file_path": self.file_path,
+            "line_number": self.line_number,
+            "language": self.language,
+            "is_retryable": self.is_retryable,
+        }
+
+
+@dataclass
+class RetryAttempt:
+    """Record of a self-healing retry attempt."""
+
+    attempt: int
+    error_category: str
+    was_retried: bool
+    success: bool = False
+    elapsed_ms: float = 0.0
+    error_summary: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "attempt": self.attempt,
+            "error_category": self.error_category,
+            "was_retried": self.was_retried,
+            "success": self.success,
+            "elapsed_ms": self.elapsed_ms,
+            "error_summary": self.error_summary,
+        }
+
+
+@dataclass
 class WorkerResult:
     """Result from a worker execution."""
 

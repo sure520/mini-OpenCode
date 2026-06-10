@@ -234,6 +234,8 @@ class TieredMemoryConfig:
     long_term_search_limit: int = 5
     decay_half_life_days: float = 30.0
     min_decay_factor: float = 0.1
+    context_window_total_tokens: int = 128000
+    memory_context_max_tokens: int = 3000
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "TieredMemoryConfig":
@@ -245,4 +247,6 @@ class TieredMemoryConfig:
             long_term_search_limit=data.get("long_term_search_limit", 5),
             decay_half_life_days=data.get("decay_half_life_days", 30.0),
             min_decay_factor=data.get("min_decay_factor", 0.1),
+            context_window_total_tokens=data.get("context_window_total_tokens", 128000),
+            memory_context_max_tokens=data.get("memory_context_max_tokens", 3000),
         )

@@ -58,6 +58,26 @@ from .streaming_handler import StreamingHandler
 from .tool_call_handler import ToolCallHandler
 
 
+def _finalize_streamed_tool_calls(
+    tool_calls: list[dict[str, Any]],
+    conv: ToadConversation,
+    tool_handler: ToolCallHandler,
+) -> None:
+    """Finalize tool call blocks that were created during streaming.
+
+    When tool calls start appearing in the ``messages`` streaming phase,
+    ``ToolCallBlock`` widgets are created with partial/placeholder args.
+    This function updates them with the complete args from the final
+    ``AIMessage.tool_calls``.
+    """
+    for tc in tool_calls:
+        tc_id = tc.get("id", "")
+        if tc_id:
+            conv.update_tool_call_final(tc_id, tc.get("name", ""), tc.get("args", {}))
+        else:
+            tool_handler.process_tool_call_message_single(tc, conv)
+
+
 class AgentController:
     """Controller for managing the AI agent and its interactions.
 
@@ -420,6 +440,8 @@ class AgentController:
                     message_chunk, _ = chunk
                     if isinstance(message_chunk, AIMessageChunk):
                         await stream_handler.process_token_chunk(message_chunk)
+                        if message_chunk.tool_call_chunks:
+                            await stream_handler.process_tool_call_chunks(message_chunk)
 
                 elif event_type == 'updates':
                     stream_handler.reset_for_next_node()
@@ -469,6 +491,13 @@ class AgentController:
                                         if message.tool_calls:
                                             tool_handler.process_tool_call_message(message)
                                         message.tool_calls = saved_tc
+                                    elif stream_handler.tool_calls_started:
+                                        # Tool calls were already created during
+                                        # streaming — skip creation and only
+                                        # finalize the blocks with accurate args.
+                                        _finalize_streamed_tool_calls(
+                                            message.tool_calls, conv, tool_handler
+                                        )
                                     else:
                                         tool_handler.process_tool_call_message(message)
                             elif isinstance(message, ToolMessage):

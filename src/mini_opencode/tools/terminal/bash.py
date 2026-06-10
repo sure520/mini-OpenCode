@@ -261,6 +261,7 @@ def _run_via_shared_shell(command: str, reset_cwd: bool, timeout: int) -> str:
         return (
             f"{error_output}\n"
             f"[Command failed (exit code {exit_code}): {cmd_preview}]\n"
+            f"[SelfHeal: exit_code={exit_code}, command={cmd_preview}]\n"
             f"{_platform_hint()}"
         )
     return output

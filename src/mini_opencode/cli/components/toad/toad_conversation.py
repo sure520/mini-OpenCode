@@ -216,6 +216,36 @@ class ToadConversation(Vertical):
         self._mount_block(block)
         return block
 
+    async def update_tool_call_partial(
+        self, tool_call_id: str, partial_args: dict[str, Any]
+    ) -> None:
+        """Update a tool call block's args in real-time during streaming.
+
+        If the block doesn't exist yet (e.g. the tool_call_id changed between
+        streaming and the updates phase), this is a no-op.
+        """
+        block = self._tool_call_blocks.get(tool_call_id)
+        if block is None:
+            return
+        block.update_args(partial_args)
+
+    def update_tool_call_final(
+        self, tool_call_id: str, name: str, args: dict[str, Any]
+    ) -> None:
+        """Finalize a streamed tool call with complete args.
+
+        Called during the ``updates`` phase to fill in the definitive args
+        on a ``ToolCallBlock`` that was created during streaming.
+        """
+        block = self._tool_call_blocks.get(tool_call_id)
+        if block is None:
+            # Block wasn't created during streaming — create it now
+            self.add_tool_call(name, args, tool_call_id)
+            return
+        block.tool_name = name
+        block.update_args(args)
+        block.finalize_streaming()
+
     def add_tool_result(self, tool_call_id: str, content: str) -> None:
         """Attach a result to a previously created ToolCallBlock."""
         block = self._tool_call_blocks.pop(tool_call_id, None)

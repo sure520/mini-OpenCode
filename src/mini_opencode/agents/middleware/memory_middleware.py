@@ -36,7 +36,7 @@ if TYPE_CHECKING:
 
 logger = structlog.get_logger()
 
-_MAX_MEMORY_CONTEXT_LENGTH = 2500
+_MAX_MEMORY_CONTEXT_TOKENS = 3000
 _RELEVANCE_THRESHOLD = 0.25
 
 
@@ -61,7 +61,7 @@ class MemoryMiddleware(AgentMiddleware):
         self,
         tiered_memory: TieredMemoryManager | None = None,
         memory_service: MemoryService | None = None,
-        max_context_length: int = _MAX_MEMORY_CONTEXT_LENGTH,
+        max_context_tokens: int = _MAX_MEMORY_CONTEXT_TOKENS,
         relevance_threshold: float = _RELEVANCE_THRESHOLD,
     ) -> None:
         """Initialize the memory middleware.
@@ -69,12 +69,12 @@ class MemoryMiddleware(AgentMiddleware):
         Args:
             tiered_memory: Tiered memory manager (preferred).
             memory_service: Flat memory service (fallback).
-            max_context_length: Maximum length of injected memory context.
+            max_context_tokens: Maximum length of injected memory context.
             relevance_threshold: Minimum relevance score for long-term memories.
         """
         self.tiered_memory = tiered_memory
         self.memory_service = memory_service
-        self.max_context_length = max_context_length
+        self.max_context_tokens = max_context_tokens
         self.relevance_threshold = relevance_threshold
 
     @property
@@ -375,7 +375,7 @@ class MemoryMiddleware(AgentMiddleware):
             query,
             tiered_memory=self.tiered_memory,
             memory_service=self.memory_service,
-            max_context_length=self.max_context_length,
+            max_context_tokens=self.max_context_tokens,
             relevance_threshold=self.relevance_threshold,
         )
 
@@ -492,7 +492,7 @@ class MemoryMiddleware(AgentMiddleware):
         query: str,
         tiered_memory: TieredMemoryManager | None = None,
         memory_service: MemoryService | None = None,
-        max_context_length: int = _MAX_MEMORY_CONTEXT_LENGTH,
+        max_context_tokens: int = _MAX_MEMORY_CONTEXT_TOKENS,
         relevance_threshold: float = _RELEVANCE_THRESHOLD,
     ) -> str:
         """Retrieve and format memory context before agent invocation.
@@ -509,7 +509,7 @@ class MemoryMiddleware(AgentMiddleware):
             query: The user query to search memory for.
             tiered_memory: Tiered memory manager (preferred).
             memory_service: Flat memory service (fallback).
-            max_context_length: Maximum length of formatted context.
+            max_context_tokens: Maximum length of formatted context.
             relevance_threshold: Minimum relevance score for long-term memories.
 
         Returns:
@@ -520,7 +520,7 @@ class MemoryMiddleware(AgentMiddleware):
         if tiered_memory:
             try:
                 return await MemoryMiddleware._retrieve_tiered_static(
-                    query, tiered_memory, max_context_length, relevance_threshold
+                    query, tiered_memory, max_context_tokens, relevance_threshold
                 )
             except Exception as e:
                 logger.warning(
@@ -533,7 +533,7 @@ class MemoryMiddleware(AgentMiddleware):
         if memory_service and memory_service.is_enabled:
             try:
                 return await MemoryMiddleware._retrieve_flat_static(
-                    query, memory_service, max_context_length
+                    query, memory_service, max_context_tokens
                 )
             except Exception as e:
                 logger.warning(
@@ -547,7 +547,7 @@ class MemoryMiddleware(AgentMiddleware):
     async def _retrieve_tiered_static(
         query: str,
         tiered_memory: TieredMemoryManager,
-        max_context_length: int,
+        max_context_tokens: int,
         relevance_threshold: float,
     ) -> str:
         """Retrieve from TieredMemoryManager (static helper).
@@ -600,14 +600,14 @@ class MemoryMiddleware(AgentMiddleware):
             logger.debug("memory_middleware.long_term_failed", error=str(e))
 
         return MemoryMiddleware._format_context_static(
-            [], working_items, long_term_items, max_context_length
+            [], working_items, long_term_items, max_context_tokens
         )
 
     @staticmethod
     async def _retrieve_flat_static(
         query: str,
         memory_service: MemoryService,
-        max_context_length: int,
+        max_context_tokens: int,
     ) -> str:
         """Retrieve from flat MemoryService (static helper)."""
         try:
@@ -637,7 +637,7 @@ class MemoryMiddleware(AgentMiddleware):
                 return ""
 
             return MemoryMiddleware._format_context_static(
-                [], [], items, max_context_length
+                [], [], items, max_context_tokens
             )
         except asyncio.TimeoutError:
             logger.debug("memory_middleware.flat_timeout", query=query)
@@ -651,25 +651,24 @@ class MemoryMiddleware(AgentMiddleware):
         short_term_items: list[str],
         working_items: list[str],
         long_term_items: list[str],
-        max_context_length: int,
+        max_context_tokens: int,
     ) -> str:
-        """Format memory items into a structured, length-bounded context block.
+        """Format memory items into a structured, token-bounded context block.
 
-        Sections are ordered by temporal relevance: recent session → active
-        tasks → historical interactions.
+        Sections are ordered by temporal relevance: active tasks →
+        historical interactions.  Truncation uses estimated token counts
+        (4 chars ≈ 1 token) to stay within budget.
 
         Args:
             short_term_items: Short-term memory bullet points.
             working_items: Working memory bullet points.
             long_term_items: Long-term memory bullet points.
-            max_context_length: Maximum total length.
+            max_context_tokens: Maximum tokens for the context block.
 
         Returns:
             Formatted ``<memory_context>...</memory_context>`` string.
         """
         sections: list[tuple[str, list[str]]] = []
-        # Short-term memory is now carried by LangGraph's MessagesState
-        # and does not need to be injected into the system prompt.
         if working_items:
             sections.append(("Active Tasks", working_items))
         if long_term_items:
@@ -679,22 +678,24 @@ class MemoryMiddleware(AgentMiddleware):
             return ""
 
         parts: list[str] = []
-        budget = max_context_length - 200  # Reserve for wrapper text
+        budget_chars = max_context_tokens * 4  # ~4 chars per token
+        reserve = 600  # Reserve for wrapper text (~150 tokens)
+        budget_chars = max(0, budget_chars - reserve)
 
         for title, items in sections:
-            if budget <= 0:
+            if budget_chars <= 0:
                 break
 
             header = f"## {title}\n"
             body = "\n".join(items)
             full_section = header + body
 
-            if len(full_section) > budget:
+            if len(full_section) > budget_chars:
                 truncated: list[str] = []
                 used = len(header)
                 for item in items:
-                    if used + len(item) + 1 > budget:
-                        room = budget - used - 4
+                    if used + len(item) + 1 > budget_chars:
+                        room = budget_chars - used - 4
                         if room > 10:
                             truncated.append(item[:room] + "...")
                         break
@@ -706,7 +707,7 @@ class MemoryMiddleware(AgentMiddleware):
                 full_section = header + "\n".join(truncated)
 
             parts.append(full_section)
-            budget -= len(full_section) + 2
+            budget_chars -= len(full_section) + 2
 
         if not parts:
             return ""

@@ -41,27 +41,33 @@ class ToolCallHandler:
         conv = self._conv
 
         for tool_call in message.tool_calls:
-            tool_name = tool_call["name"]
-            tool_args = tool_call["args"]
-            tool_id = tool_call.get("id")
+            self.process_tool_call_message_single(tool_call, conv)
 
-            self._log.info(
-                "tool_call",
-                tool=tool_name,
-                tool_id=tool_id,
-                args_preview=str(tool_args)[:500],
-            )
+    def process_tool_call_message_single(
+        self, tool_call: dict[str, Any], conv: Any
+    ) -> None:
+        """Process a single tool call dict, creating a ToolCallBlock."""
+        tool_name = tool_call["name"]
+        tool_args = tool_call["args"]
+        tool_id = tool_call.get("id")
 
-            conv.add_tool_call(tool_name, tool_args, tool_id)
+        self._log.info(
+            "tool_call",
+            tool=tool_name,
+            tool_id=tool_id,
+            args_preview=str(tool_args)[:500],
+        )
 
-            if tool_name in {"bash", "tree", "grep", "ls"} and tool_id:
-                self._terminal_tool_calls.append(tool_id)
-            elif tool_name in {"write", "edit"} and tool_id:
-                self._file_modification_tool_calls[tool_id] = tool_args["path"]
+        conv.add_tool_call(tool_name, tool_args, tool_id)
 
-            if tool_name == "todo_write" and self._get_plan_view:
-                plan_view = self._get_plan_view()
-                if plan_view:
+        if tool_name in {"bash", "tree", "grep", "ls"} and tool_id:
+            self._terminal_tool_calls.append(tool_id)
+        elif tool_name in {"write", "edit"} and tool_id:
+            self._file_modification_tool_calls[tool_id] = tool_args["path"]
+
+        if tool_name == "todo_write" and self._get_plan_view:
+            plan_view = self._get_plan_view()
+            if plan_view:
                     plan_view.update_from_todos(tool_args.get("todos", []))
 
     def process_invalid_tool_calls(

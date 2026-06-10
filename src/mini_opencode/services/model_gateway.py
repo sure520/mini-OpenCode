@@ -53,6 +53,7 @@ class ModelEntry:
     priority: int = 1
     temperature: float = 0.0
     max_tokens: int = 8192
+    supports_structured_output: bool = True
 
 
 class CapabilityRouter:
@@ -163,6 +164,9 @@ class ModelGateway:
                 priority=model_cfg.get("priority", 1),
                 temperature=model_cfg.get("temperature", 0.0),
                 max_tokens=model_cfg.get("max_tokens", 8192),
+                supports_structured_output=model_cfg.get(
+                    "supports_structured_output", True
+                ),
             )
             self._capability_router.register_model(entry)
 
@@ -181,6 +185,9 @@ class ModelGateway:
                 priority=model_cfg.get("priority", 1),
                 temperature=model_cfg.get("temperature", 0.0),
                 max_tokens=model_cfg.get("max_tokens", 8192),
+                supports_structured_output=model_cfg.get(
+                    "supports_structured_output", True
+                ),
             )
             self._capability_router.register_model(entry)
 

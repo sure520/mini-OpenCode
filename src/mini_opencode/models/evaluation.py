@@ -94,6 +94,108 @@ class EvaluationSnapshot:
         )
 
 
+@dataclass
+class TaskDefinition:
+    """Define a reproducible evaluation task."""
+
+    name: str
+    description: str
+    setup_commands: list[str] = field(default_factory=list)
+    prompt: str = ""
+    expected_file: str | None = None
+    expected_content_patterns: list[str] = field(default_factory=list)
+    test_commands: list[str] = field(default_factory=list)
+    success_criteria: dict[str, Any] = field(default_factory=dict)
+    max_iterations: int = 10
+    timeout_seconds: int = 300
+    tags: list[str] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "description": self.description,
+            "setup_commands": self.setup_commands,
+            "prompt": self.prompt,
+            "expected_file": self.expected_file,
+            "expected_content_patterns": self.expected_content_patterns,
+            "test_commands": self.test_commands,
+            "success_criteria": self.success_criteria,
+            "max_iterations": self.max_iterations,
+            "timeout_seconds": self.timeout_seconds,
+            "tags": self.tags,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "TaskDefinition":
+        return cls(
+            name=data.get("name", ""),
+            description=data.get("description", ""),
+            setup_commands=data.get("setup_commands", []),
+            prompt=data.get("prompt", ""),
+            expected_file=data.get("expected_file"),
+            expected_content_patterns=data.get("expected_content_patterns", []),
+            test_commands=data.get("test_commands", []),
+            success_criteria=data.get("success_criteria", {}),
+            max_iterations=data.get("max_iterations", 10),
+            timeout_seconds=data.get("timeout_seconds", 300),
+            tags=data.get("tags", []),
+        )
+
+
+@dataclass
+class TaskResult:
+    """Result of running a single evaluation task."""
+
+    task_name: str
+    success: bool
+    score: float = 0.0
+    elapsed_ms: float = 0.0
+    tool_calls_count: int = 0
+    iterations: int = 0
+    error_analyses: list[dict[str, Any]] = field(default_factory=list)
+    output_summary: str = ""
+    details: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "task_name": self.task_name,
+            "success": self.success,
+            "score": self.score,
+            "elapsed_ms": self.elapsed_ms,
+            "tool_calls_count": self.tool_calls_count,
+            "iterations": self.iterations,
+            "error_analyses": self.error_analyses,
+            "output_summary": self.output_summary,
+            "details": self.details,
+        }
+
+
+@dataclass
+class ABTestResult:
+    """Result of comparing two configurations on the same task."""
+
+    task_name: str
+    config_a_name: str
+    config_b_name: str
+    result_a: TaskResult
+    result_b: TaskResult
+    winner: str = ""  # "a", "b", or "tie"
+    score_delta: float = 0.0
+    analysis: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "task_name": self.task_name,
+            "config_a_name": self.config_a_name,
+            "config_b_name": self.config_b_name,
+            "result_a": self.result_a.to_dict(),
+            "result_b": self.result_b.to_dict(),
+            "winner": self.winner,
+            "score_delta": self.score_delta,
+            "analysis": self.analysis,
+        }
+
+
 # Target metric thresholds
 TARGET_THRESHOLDS = {
     "retrieval_hit_rate": {

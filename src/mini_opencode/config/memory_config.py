@@ -178,3 +178,23 @@ def get_tiered_memory_config() -> TieredMemoryConfig:
     if isinstance(tiered_data, dict):
         return TieredMemoryConfig.from_dict(tiered_data)
     return TieredMemoryConfig()
+
+
+def get_context_window_total_tokens() -> int:
+    """Get the total context window token limit from configuration.
+
+    Returns:
+        The total token limit for the context window.
+    """
+    limit = get_config_section(['memory', 'tiered', 'context_window_total_tokens'])
+    return limit if isinstance(limit, int) else 128000
+
+
+def get_memory_context_max_tokens() -> int:
+    """Get the maximum tokens reserved for memory context injection.
+
+    Returns:
+        Maximum tokens for memory context.
+    """
+    max_tokens = get_config_section(['memory', 'tiered', 'memory_context_max_tokens'])
+    return max_tokens if isinstance(max_tokens, int) else 3000

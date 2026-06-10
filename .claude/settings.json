@@ -34,7 +34,9 @@
       "Bash(uv run pytest *)",
       "Bash(uv run unittest *)",
       "Bash(uv python list)",
-      "Bash(uv python find *)"
+      "Bash(uv python find *)",
+      "Bash(cd D:\\python\\code\\myself\\mini-OpenCode; python -m pytest *)",
+      "Bash(cd D:\\python\\code\\myself\\mini-OpenCode; .\\.venv\\Scripts\\python.exe *)"
     ],
     "ask": [
       "Bash(pip install *)",
