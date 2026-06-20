@@ -1,8 +1,7 @@
 """Controller for managing the AI agent and its interactions.
 
-Supports three modes:
+Supports two modes:
 - "single": Traditional single-agent mode using create_coding_agent + astream.
-- "workflow": Multi-agent DAG workflow (Plan-Code-Test-Fix).
 - "subagents": Supervisor-Worker dynamic orchestration.
 
 All message output is routed through ToadConversation's block system.
@@ -27,10 +26,7 @@ from mini_opencode import project
 from mini_opencode.agents import create_coding_agent
 from mini_opencode.agents.middleware.message_validation import fix_incomplete_tool_calls
 from mini_opencode.agents.middleware.tool_error_enhancer import enhance_tool_error
-from mini_opencode.agents.state import MultiAgentState
 from mini_opencode.agents.subagents_workflow import SubagentsWorkflowRunner
-from mini_opencode.agents.types import CoordinationState
-from mini_opencode.agents.workflow import CodingWorkflowRunner, compile_coding_workflow
 from mini_opencode.cli.components.toad import (
     PlanView,
     QuestionCard,
@@ -104,9 +100,8 @@ class AgentController:
         # Sandbox
         self._sandbox_manager: SandboxManager | None = None
 
-        # Workflow mode
-        self._mode: str = "single"  # "single" | "workflow" | "subagents"
-        self._workflow_runner: CodingWorkflowRunner | None = None
+        # Agent mode
+        self._mode: str = "single"  # "single" | "subagents"
         self._subagents_runner: SubagentsWorkflowRunner | None = None
 
         self._current_user_message: HumanMessage | None = None
@@ -136,7 +131,7 @@ class AgentController:
 
     @property
     def mode(self) -> str:
-        """Current agent mode: 'single', 'workflow', or 'subagents'."""
+        """Current agent mode: 'single' or 'subagents'."""
         return self._mode
 
     @property
@@ -181,7 +176,7 @@ class AgentController:
     # ==================== Init ====================
 
     async def init_agent(self, enable_config_watch: bool = True) -> None:
-        """Initialize the agent, memory, sandbox, and workflow mode."""
+        """Initialize the agent, memory, sandbox, and agent mode."""
         conv = self._conv()
 
         # --- Initialize session (checkpointer + session ID resolution) ---
@@ -249,7 +244,7 @@ class AgentController:
                 self._sandbox_manager = None
                 self._log.warning("sandbox_init_failed", error=str(e))
 
-        # --- Initialize workflow mode ---
+        # --- Initialize agent mode ---
         workflow_enabled = get_config_section(['workflow', 'enabled'])
         workflow_enabled = (
             workflow_enabled if isinstance(workflow_enabled, bool) else False
@@ -259,13 +254,12 @@ class AgentController:
             self._mode = (
                 default_mode
                 if isinstance(default_mode, str)
-                and default_mode in ("single", "workflow", "subagents")
+                and default_mode in ("single", "subagents")
                 else "single"
             )
-            max_iter = get_config_section(['workflow', 'max_fix_iterations'])
-            max_iter = max_iter if isinstance(max_iter, int) else 3
-            self._workflow_runner = CodingWorkflowRunner(max_iterations=max_iter)
             if self._mode == "subagents":
+                max_iter = get_config_section(['workflow', 'max_fix_iterations'])
+                max_iter = max_iter if isinstance(max_iter, int) else 3
                 try:
                     self._subagents_runner = SubagentsWorkflowRunner(
                         max_iterations=max_iter,
@@ -365,9 +359,7 @@ class AgentController:
         try:
             await asyncio.sleep(0)
             self.is_generating = True
-            if self._mode == "workflow" and self._workflow_runner:
-                await self._handle_workflow_input(user_message)
-            elif self._mode == "subagents":
+            if self._mode == "subagents":
                 await self._handle_subagents_input(user_message)
             else:
                 await self._handle_single_agent_input(user_message)
@@ -543,92 +535,6 @@ class AgentController:
 
         elapsed = (datetime.datetime.now() - stream_start).total_seconds()
         self._log.info("llm_stream_completed", elapsed_seconds=round(elapsed, 2))
-
-    async def _handle_workflow_input(self, user_message: HumanMessage) -> None:
-        """Handle input in workflow mode (Plan-Code-Test-Fix DAG)."""
-        conv = self._conv()
-
-        # Get memory context
-        memory_context = await self._get_memory_context_async(user_message.content)
-
-        # Add task context to working memory
-        if self._tiered_memory:
-            self._tiered_memory.add_task_context(
-                task_id=generate_task_id(),
-                content=user_message.content,
-                metadata={'type': 'workflow_request'},
-            )
-
-        # Build initial state
-        memory_user_id = get_config_section(['memory', 'user_id'])
-        memory_user_id = (
-            memory_user_id if isinstance(memory_user_id, str) else 'default'
-        )
-        max_iter = get_config_section(['workflow', 'max_fix_iterations'])
-        max_iter = max_iter if isinstance(max_iter, int) else 3
-
-        initial_state = MultiAgentState.create_initial(
-            user_id=memory_user_id,
-            memory_context=memory_context,
-        )
-        initial_state["messages"] = [user_message]
-        initial_state["coordination"] = CoordinationState(
-            max_iterations=max_iter
-        )
-
-        # Compile workflow and stream updates
-        compiled = compile_coding_workflow()
-        conv.add_shell_result("$ Workflow started (Plan-Code-Test-Fix)")
-
-        final_state: dict[str, Any] | None = None
-
-        try:
-            async for chunk in compiled.astream(
-                initial_state,
-                stream_mode="updates",
-                config={"recursion_limit": 75},
-            ):
-                if self._cancelled:
-                    break
-
-                await asyncio.sleep(0)
-
-                for node_name, node_output in chunk.items():
-                    if self._cancelled:
-                        break
-
-                    subtasks = node_output.get("subtasks", [])
-                    coordination = node_output.get(
-                        "coordination", CoordinationState()
-                    )
-
-                    phase = (
-                        coordination.phase.value
-                        if hasattr(coordination, 'phase')
-                        else node_name
-                    )
-
-                    # Update plan view in sidebar
-                    self._update_plan_from_subtasks(subtasks)
-
-                    conv.add_shell_result(f"  [{node_name}] phase: {phase}")
-                    final_state = node_output
-
-        except asyncio.CancelledError:
-            self._cancelled = True
-            conv.add_shell_result("$ [Workflow cancelled]")
-            return
-
-        # Extract and display result
-        if final_state and not self._cancelled:
-            runner = CodingWorkflowRunner()
-            result_text = runner.get_result(final_state)
-
-            conv.add_agent_response(result_text)
-        elif not self._cancelled:
-            conv.add_agent_response(
-                "Workflow completed but no final response was generated."
-            )
 
     async def _handle_subagents_input(self, user_message: HumanMessage) -> None:
         """Handle input in subagents mode (Supervisor-Worker) with HITL support.
@@ -947,7 +853,7 @@ class AgentController:
     # ==================== Mode Management ====================
 
     def toggle_mode(self) -> str:
-        """Toggle between single-agent and workflow mode."""
+        """Toggle between single-agent and subagents mode."""
         if self.is_generating:
             return "Cannot switch mode while agent is running."
 
@@ -957,7 +863,7 @@ class AgentController:
 
         old_mode = self._mode
         if self._mode == "single":
-            self._mode = "workflow"
+            self._mode = "subagents"
         else:
             self._mode = "single"
 
@@ -968,7 +874,7 @@ class AgentController:
         """Switch the active agent mode and persist it to config.yaml."""
         if self.is_generating:
             return "Cannot switch mode while agent is running."
-        if mode not in ("single", "workflow", "subagents"):
+        if mode not in ("single", "subagents"):
             return f"Invalid mode: {mode!r}"
 
         try:
@@ -979,9 +885,7 @@ class AgentController:
         max_iter = get_config_section(['workflow', 'max_fix_iterations'])
         max_iter = max_iter if isinstance(max_iter, int) else 3
         try:
-            if mode == "workflow" and self._workflow_runner is None:
-                self._workflow_runner = CodingWorkflowRunner(max_iterations=max_iter)
-            elif mode == "subagents" and self._subagents_runner is None:
+            if mode == "subagents" and self._subagents_runner is None:
                 self._subagents_runner = SubagentsWorkflowRunner(
                     max_iterations=max_iter,
                     checkpointer=self._session.checkpointer,
@@ -1013,13 +917,10 @@ class AgentController:
                 memory_service=self._memory_service,
                 tiered_memory=self._tiered_memory,
             )
-            self._workflow_runner = None
             self._subagents_runner = None
             max_iter = get_config_section(['workflow', 'max_fix_iterations'])
             max_iter = max_iter if isinstance(max_iter, int) else 3
-            if self._mode == "workflow":
-                self._workflow_runner = CodingWorkflowRunner(max_iterations=max_iter)
-            elif self._mode == "subagents":
+            if self._mode == "subagents":
                 self._subagents_runner = SubagentsWorkflowRunner(
                     max_iterations=max_iter,
                     checkpointer=self._session.checkpointer,

@@ -26,16 +26,13 @@ class CodingAgentState(MessagesState):
     user_id: str
 
 
-class MultiAgentState(MessagesState):
+class MultiAgentState(CodingAgentState):
     """State for multi-agent collaboration.
 
-    This state extends the basic MessagesState to support multi-agent
-    coordination with Manager-Worker pattern.
+    Extends CodingAgentState with multi-agent coordination fields
+    for the Supervisor-Worker (subagents) pattern.
 
     Attributes:
-        todos: List of todo items for task tracking.
-        memory_context: Context from long-term memory to enhance responses.
-        user_id: Unique identifier for the user.
         parent_task: The parent task from user request.
         subtasks: List of sub-tasks for workers.
         worker_results: Results from worker executions.
@@ -43,11 +40,6 @@ class MultiAgentState(MessagesState):
         active_workers: Set of currently active worker IDs.
         shared_context: Shared context data accessible by all agents.
     """
-
-    # Inherited from CodingAgentState
-    todos: list[TodoItem]
-    memory_context: str
-    user_id: str
 
     # Multi-agent specific fields
     parent_task: ParentTask | None
