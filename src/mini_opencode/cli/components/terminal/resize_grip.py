@@ -64,15 +64,15 @@ class ResizeGrip(Widget):
             try:
                 tabs = self.app.query_one("#bottom-right-tabs")
                 new_height = self._start_height + delta_y
-                
+
                 min_height = 5
                 max_height = self.app.size.height - 1
-                
+
                 if new_height < min_height:
                     new_height = min_height
                 elif new_height > max_height:
                     new_height = max_height
-                
+
                 tabs.styles.height = f"{new_height}"
             except Exception:
                 pass

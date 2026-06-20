@@ -9,7 +9,7 @@ tool calls) with a bottom-anchored prompt input.
 
 from __future__ import annotations
 
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import HumanMessage
 from textual import events, on
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -20,10 +20,10 @@ from mini_opencode import project
 from mini_opencode.cli.components.toad import (
     PlanView,
     SideBar,
+    StatusBar,
     ToadConversation,
     ToadPrompt,
 )
-from mini_opencode.cli.components.chat.chat_input import parse_image_paths
 from mini_opencode.services.message_processor import MessageProcessingResult
 
 
@@ -60,6 +60,7 @@ class MainScreen(Screen):
             id="sidebar",
         )
         yield ToadConversation(id="toad-conversation")
+        yield StatusBar(id="status-bar")
         yield Footer()
 
     def on_mount(self) -> None:

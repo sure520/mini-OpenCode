@@ -20,9 +20,6 @@ from mini_opencode.services.structured_output.repair import (
     RepairError,
     repair_json_output,
 )
-from mini_opencode.services.structured_output.schema_adapter import (
-    PydanticSchemaAdapter,
-)
 
 logger = structlog.get_logger(__name__)
 

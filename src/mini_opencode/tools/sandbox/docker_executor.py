@@ -14,7 +14,7 @@ from typing import Any
 
 import structlog
 
-from mini_opencode.models.ids import SandboxId, generate_sandbox_id
+from mini_opencode.models.ids import generate_sandbox_id
 
 from .executor import (
     SandboxCreationError,

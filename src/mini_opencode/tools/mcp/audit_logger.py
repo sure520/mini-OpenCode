@@ -277,7 +277,7 @@ class AuditLogger:
         }
 
         total_duration = 0
-        
+
         # 计算截止时间(简化处理:如果hours=0则不过滤)
         cutoff_time = "" if hours == 0 else ""
 

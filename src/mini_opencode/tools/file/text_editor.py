@@ -42,7 +42,7 @@ class TextEditor:
             raise ValueError(f"Invalid path: {path}. Error: {e}")
 
         path_str = str(path)
-        if '..' in path_str or resolved_path != path:
+        if '..' in path_str:
             raise ValueError(
                 f"Path contains directory traversal attempts: {path}"
             )
@@ -97,7 +97,9 @@ class TextEditor:
             # Validate the start line
             if init_line < 1 or init_line > n_lines_file:
                 raise ValueError(
-                    f"Invalid `read_range`: {read_range}. The start line `{init_line}` should be within the range of lines in the file: [1, {n_lines_file}]"
+                    f"Invalid `read_range`: {read_range}. "
+                    f"The start line `{init_line}` should be within "
+                    f"the range of lines in the file: [1, {n_lines_file}]"
                 )
 
             # Validate the end line
@@ -125,7 +127,9 @@ class TextEditor:
 
         Args:
             path: The path to the file.
-            old_str: The string to be replaced. The edit will FAIL if `old_str` is not unique in the file. Provide a larger string with more surrounding context to make it unique.
+            old_str: The string to be replaced. The edit will FAIL if
+                `old_str` is not unique in the file. Provide a larger string
+                with more surrounding context to make it unique.
             new_str: The replacement string. If None, old_str will be removed.
 
         Returns:

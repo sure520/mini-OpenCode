@@ -25,7 +25,6 @@ from .ids import (
 )
 from .project_paths import APP_HOME, ProjectPaths
 from .session import Session, SessionEntry
-
 # Domain models (lazy imports to avoid circular deps)
 from .agent import (  # noqa: F401
     CoordinationPhase,
@@ -69,6 +68,9 @@ from .skill import Skill  # noqa: F401
 __all__ = [
     # Chat model initialisation
     "init_chat_model",
+    "get_model_for_request",
+    "init_chat_model_with_gateway",
+    "is_gateway_enabled",
     # ID types
     "SessionId",
     "TaskId",
@@ -79,6 +81,7 @@ __all__ = [
     "SandboxId",
     "PlanId",
     "UserId",
+    "ProjectSlug",
     # ID generation
     "generate_session_id",
     "generate_memory_id",
@@ -86,6 +89,7 @@ __all__ = [
     "generate_task_id",
     "generate_plan_id",
     "generate_worker_id",
+    "generate_project_slug",
     # Session models
     "Session",
     "SessionEntry",

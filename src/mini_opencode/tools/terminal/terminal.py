@@ -27,7 +27,7 @@ class CrossPlatformTerminal:
                    Auto-detects if None.
         """
         self.cwd = cwd or os.getcwd()
-        
+
         # Auto-detect shell based on platform
         if shell is None:
             if sys.platform == "win32":

@@ -17,6 +17,7 @@ Workflow DAG:
 from dataclasses import replace
 from typing import Any, Literal
 
+import asyncio
 import structlog
 from langchain_core.messages import HumanMessage
 from langgraph.graph import END, StateGraph
@@ -32,7 +33,6 @@ from mini_opencode.agents.types import (
     WorkerResult,
 )
 from mini_opencode.agents.workers import (
-    BaseWorker,
     CoderWorker,
     DebuggerWorker,
     ManagerAgent,
@@ -675,11 +675,16 @@ class CodingWorkflowRunner:
             Final workflow state with results.
         """
         from langchain_core.messages import HumanMessage
+        from mini_opencode.config import get_config_section
+
+        timeout = get_config_section(['workflow', 'timeout_seconds'])
+        timeout = timeout if isinstance(timeout, int) else WORKFLOW_TIMEOUT_SECONDS
 
         self._logger.info(
             "workflow_started",
             user_id=user_id,
             request_length=len(user_request),
+            timeout_seconds=timeout,
         )
 
         # Create initial state
@@ -696,11 +701,14 @@ class CodingWorkflowRunner:
             max_iterations=self.max_iterations
         )
 
-        # Run workflow
+        # Run workflow with timeout circuit breaker
         try:
-            final_state = await self.workflow.ainvoke(
-                initial_state,
-                config=config or {},
+            final_state = await asyncio.wait_for(
+                self.workflow.ainvoke(
+                    initial_state,
+                    config=config or {},
+                ),
+                timeout=timeout,
             )
 
             self._logger.info(
@@ -713,6 +721,23 @@ class CodingWorkflowRunner:
 
             return final_state
 
+        except asyncio.TimeoutError:
+            self._logger.error(
+                "workflow_timeout",
+                timeout_seconds=timeout,
+                user_request=user_request[:200],
+            )
+            return {
+                "messages": [HumanMessage(content=user_request)],
+                "shared_context": {
+                    "final_response": (
+                        f"Workflow timed out after {timeout} seconds. "
+                        f"The task may be too complex for a single run. "
+                        f"Consider breaking it into smaller steps."
+                    ),
+                },
+                "subtasks": [],
+            }
         except Exception as e:
             self._logger.error("workflow_failed", error=str(e))
             raise

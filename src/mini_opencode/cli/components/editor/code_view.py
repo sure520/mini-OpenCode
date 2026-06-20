@@ -28,7 +28,12 @@ class CodeView(ScrollableContainer):
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
-        self.code = "# Welcome to mini-OpenCode\n# Code will be displayed here\n\ndef hello_world():\n    print('Hello, World!')"
+        self.code = (
+            "# Welcome to mini-OpenCode\n"
+            "# Code will be displayed here\n\n"
+            "def hello_world():\n"
+            "    print('Hello, World!')"
+        )
         self.file_path: str | None = None
 
     def compose(self) -> ComposeResult:

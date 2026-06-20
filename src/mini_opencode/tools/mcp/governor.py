@@ -10,15 +10,12 @@ This module provides:
 from __future__ import annotations
 
 import time
-from collections import defaultdict
 from typing import Any
 
 import structlog
 
 from .audit_logger import AuditLogger
 from .security_policy import (
-    RiskLevel,
-    ToolPermission,
     ToolSecurityPolicy,
     create_default_policy,
 )

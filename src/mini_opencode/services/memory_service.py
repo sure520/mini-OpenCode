@@ -169,7 +169,7 @@ class MemoryService:
             logger.error('memory_service.search_failed', error=str(e))
             return []
 
-    def get_memory_context(
+    async def get_memory_context(
         self,
         query: str,
         limit: int | None = None,
@@ -186,14 +186,10 @@ class MemoryService:
         if not self.is_enabled:
             return ''
 
-        # Use run_coroutine_threadsafe for synchronous context
         try:
-            loop = asyncio.get_event_loop()
-            memories = asyncio.run_coroutine_threadsafe(
-                self.search_relevant_memories(query, limit),
-                loop,
-            ).result(timeout=5.0)
-        except Exception:
+            memories = await self.search_relevant_memories(query, limit)
+        except Exception as e:
+            logger.warning('memory_service.get_context_failed', error=str(e))
             return ''
 
         if not memories:

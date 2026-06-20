@@ -26,6 +26,7 @@ from textual.app import App
 from mini_opencode import project
 from mini_opencode.agents import create_coding_agent
 from mini_opencode.agents.middleware.message_validation import fix_incomplete_tool_calls
+from mini_opencode.agents.middleware.tool_error_enhancer import enhance_tool_error
 from mini_opencode.agents.state import MultiAgentState
 from mini_opencode.agents.subagents_workflow import SubagentsWorkflowRunner
 from mini_opencode.agents.types import CoordinationState
@@ -49,6 +50,7 @@ from mini_opencode.logging_config import get_agent_logger
 from mini_opencode.models.ids import SessionId, generate_task_id
 from mini_opencode.services import MemoryService
 from mini_opencode.services.session_manager import SessionManager
+from mini_opencode.services.token_tracker import get_token_tracker
 from mini_opencode.services.memory.tiered_memory import TieredMemoryManager
 from mini_opencode.services.multimodal import get_multimodal_processor
 from mini_opencode.tools.mcp.mcp_manager import get_mcp_manager
@@ -302,7 +304,10 @@ class AgentController:
             messages = await self._session.load_messages(self._coding_agent)
             if messages:
                 self._restore_ui_from_messages(messages)
-                mem_status = "on" if (self._tiered_memory or (self._memory_service and self._memory_service.is_enabled)) else "off"
+                mem_status = (
+                    "on" if (self._tiered_memory or (self._memory_service and self._memory_service.is_enabled))
+                    else "off"
+                )
                 conv.add_agent_response(
                     f"**Session restored.** {len(messages)} messages | "
                     f"{tool_count} tools | memory {mem_status} | mode `{self._mode}`"
@@ -318,7 +323,10 @@ class AgentController:
             self._tiered_memory.short_term.set_session(self._session.session_id) if self._tiered_memory else None
 
         # Show a single clean welcome line
-        mem_status = "on" if (self._tiered_memory or (self._memory_service and self._memory_service.is_enabled)) else "off"
+        mem_status = (
+            "on" if (self._tiered_memory or (self._memory_service and self._memory_service.is_enabled))
+            else "off"
+        )
         conv.add_agent_response(
             f"**mini-OpenCode ready.** {tool_count} tools | memory {mem_status} | mode `{self._mode}`"
         )
@@ -380,8 +388,13 @@ class AgentController:
                 self._log.error("agent_error", error=str(e), traceback=traceback.format_exc())
         finally:
             self.is_generating = False
+            # Update status bar with latest token info
+            self._update_status_bar()
             if not self._cancelled:
                 await self.save_current_history()
+            # Graceful shutdown: if a signal requested exit, trigger it now
+            if getattr(self.app, '_shutdown_requested', False):
+                self.app.run_worker(self.app._graceful_exit())
             conv = self._conv()
             await conv.finalize_agent_response()
             conv.focus_prompt()
@@ -452,13 +465,26 @@ class AgentController:
                         if node_output is None:
                             continue
                         self._log.info("node_completed", node=role)
-                        messages: list[AnyMessage] = node_output.get('messages', []) if isinstance(node_output, dict) else []
+                        messages: list[AnyMessage] = (
+                            node_output.get('messages', []) if isinstance(node_output, dict) else []
+                        )
                         for message in messages:
                             if self._cancelled:
                                 break
                             await asyncio.sleep(0)
                             if isinstance(message, AIMessage):
                                 self._current_ai_message = message
+                                # Track token usage from this turn
+                                usage = getattr(message, 'usage_metadata', None)
+                                if usage:
+                                    model_name = (
+                                        getattr(self._coding_agent, 'model_name', None)
+                                        or getattr(self._coding_agent, 'model', None)
+                                        or ''
+                                    )
+                                    get_token_tracker().record_usage(
+                                        usage, model_name=str(model_name)
+                                    )
                                 if message.content and stream_handler.should_show_content:
                                     conv.add_agent_response(message.content)
                                     self._log.info(
@@ -501,6 +527,10 @@ class AgentController:
                                     else:
                                         tool_handler.process_tool_call_message(message)
                             elif isinstance(message, ToolMessage):
+                                # Enhance error messages for LLM recovery
+                                enhanced = enhance_tool_error(message)
+                                if enhanced != str(message.content):
+                                    message.content = enhanced
                                 tool_handler.process_tool_message(message)
 
         except asyncio.CancelledError:
@@ -768,6 +798,10 @@ class AgentController:
                 messages = node_output.get("messages", [])
                 for msg in messages:
                     if isinstance(msg, AIMessage):
+                        # Track token usage from subagent responses
+                        usage = getattr(msg, 'usage_metadata', None)
+                        if usage:
+                            get_token_tracker().record_usage(usage)
                         # AI content was already streamed via messages
                         # events – do NOT call add_agent_response here.
                         # Only extract tool-call dispatch info.
@@ -1131,14 +1165,43 @@ class AgentController:
         await self._mcp_manager.stop_watching()
 
     async def reload_mcp_tools(self) -> None:
-        """Manually reload MCP tools."""
+        """Manually reload MCP tools with diff-aware feedback."""
         conv = self._conv()
         conv.add_shell_result("$ Reloading MCP tools...")
         try:
+            diff = await self._mcp_manager.get_reload_diff()
             await self._mcp_manager.reload_tools()
-            conv.add_shell_result("  MCP tools reloaded successfully.")
+            # Show detailed diff feedback
+            if diff["added"]:
+                conv.add_shell_result(f"  + Added: {', '.join(diff['added'])}")
+            if diff["removed"]:
+                conv.add_shell_result(f"  - Removed: {', '.join(diff['removed'])}")
+            if diff["changed"]:
+                conv.add_shell_result(f"  ~ Changed: {', '.join(diff['changed'])}")
+            if not any(diff[k] for k in ("added", "removed", "changed")):
+                conv.add_shell_result("  (no config changes detected)")
+            tool_count = len(self._mcp_manager.tools)
+            conv.add_shell_result(
+                f"  Total: {tool_count} tool{' is' if tool_count == 1 else 's are'} available"
+            )
         except Exception as e:
             conv.add_shell_result(f"  Error reloading MCP tools: {e}")
+
+    def show_mcp_status(self) -> None:
+        """Display current MCP server configuration and status."""
+        conv = self._conv()
+        servers = get_config_section(["tools", "mcp_servers"]) or {}
+        conv.add_shell_result("MCP Server Status:")
+        conv.add_shell_result(f"  Configured: {len(servers)} server(s)")
+        for name, cfg in servers.items():
+            transport = cfg.get("transport", "unknown")
+            url_or_cmd = cfg.get("url") or cfg.get("command", "?")
+            conv.add_shell_result(f"  [{name}] {transport}: {url_or_cmd}")
+        tool_count = len(self._mcp_manager.tools)
+        conv.add_shell_result(f"  Loaded tools: {tool_count}")
+        conv.add_shell_result(
+            f"  Config watch: {'active' if self._config_watch_enabled else 'inactive'}"
+        )
 
     # ==================== Session Management ====================
 
@@ -1248,6 +1311,26 @@ class AgentController:
                 )
         except Exception as e:
             self._log.warning("checkpoint_sanitization_failed", error=str(e))
+
+    def _update_status_bar(self) -> None:
+        """Update the TUI status bar with current token/cost info."""
+        try:
+            from mini_opencode.cli.components.toad import StatusBar
+            status_bar = self.app.query_one("#status-bar", StatusBar)
+            tracker = get_token_tracker()
+            status_bar.update_token_info(tracker.get_summary())
+            # Check context window warning
+            if tracker.should_warn_context():
+                conv = self._conv()
+                summary = tracker.get_summary()
+                pct = summary.get("context_usage_pct", 0)
+                conv.add_agent_response(
+                    f"\u26a0\ufe0f **Context window warning:** Using {pct:.1f}% of "
+                    f"the model's context window ({summary.get('total_tokens', 0):,} tokens). "
+                    f"Consider starting a new session for complex tasks."
+                )
+        except Exception:
+            pass  # StatusBar not mounted or not available
 
     async def cleanup_sandbox(self) -> None:
         """Clean up sandbox resources and close checkpointer connection."""

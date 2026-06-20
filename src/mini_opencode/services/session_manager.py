@@ -17,10 +17,7 @@ from typing import Any
 import aiosqlite
 from langchain_core.messages import (
     AnyMessage,
-    BaseMessage,
     HumanMessage,
-    message_to_dict,
-    messages_from_dict,
 )
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
@@ -147,8 +144,12 @@ class SessionManager:
                     self._history.save_session(
                         messages, self._session.id, project_root=self._project_root
                     )
-        except Exception:
-            pass
+        except Exception as e:
+            _log.warning(
+                "save_state_failed",
+                error=str(e),
+                session_id=self._session.id,
+            )
 
         # Always persist the last session marker
         self._write_last_session_id(self._session.id)

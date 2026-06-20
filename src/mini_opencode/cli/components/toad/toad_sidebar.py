@@ -7,14 +7,12 @@ with Ctrl+B.  Inspired by Toad's SideBar widget.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
 
 from textual.app import ComposeResult
-from textual.binding import Binding
 from textual.containers import Vertical
 from textual.message import Message
 from textual.widget import Widget
-from textual.widgets import Collapsible, DirectoryTree, Tree
+from textual.widgets import Collapsible, Tree
 
 
 class SideBarCollapsible(Collapsible):

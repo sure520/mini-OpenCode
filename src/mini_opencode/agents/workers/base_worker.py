@@ -9,7 +9,7 @@ import structlog
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import BaseTool
 
-from mini_opencode.agents.types import SubTask, TaskStatus, WorkerResult
+from mini_opencode.agents.types import SubTask, WorkerResult
 from mini_opencode.models import init_chat_model
 
 logger = structlog.get_logger()

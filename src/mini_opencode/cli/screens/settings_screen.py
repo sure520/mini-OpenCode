@@ -7,7 +7,6 @@ title, help text, and input widget.  Changes are applied immediately.
 
 from __future__ import annotations
 
-from typing import Any
 
 from textual import on
 from textual.app import ComposeResult
@@ -16,7 +15,6 @@ from textual.containers import Vertical, VerticalGroup, VerticalScroll
 from textual.screen import ModalScreen
 from textual.widgets import (
     Button,
-    Checkbox,
     Collapsible,
     DataTable,
     Footer,
@@ -24,7 +22,6 @@ from textual.widgets import (
     Label,
     RadioButton,
     RadioSet,
-    Select,
     Static,
 )
 

@@ -1,9 +1,7 @@
-from datetime import datetime
 from typing import Any
 
 from textual.app import App
 
-from mini_opencode import project
 from mini_opencode.cli.components.toad import ToadConversation
 from mini_opencode.cli.components.toad.slash_command_menu import SlashCommandMenu
 
@@ -56,7 +54,7 @@ class SuggestionController:
         """
         # Only show suggestions if text starts with / and has no spaces
         if text.startswith("/") and " " not in text:
-            matches = self.get_matching_commands(text)
+            self.get_matching_commands(text)
             # The actual menu display is handled by ToadPrompt.
             # This method can be used as an alternative entry point
             # for external callers that need to trigger suggestions.

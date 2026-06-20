@@ -5,7 +5,6 @@ implementations must follow.
 """
 
 from abc import ABC, abstractmethod
-from typing import Any
 
 from .types import ExecutionResult, SandboxConfig, SandboxInfo
 

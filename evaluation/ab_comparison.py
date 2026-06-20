@@ -7,8 +7,8 @@ from typing import Any
 
 import structlog
 
-from mini_opencode.models.evaluation import ABTestResult, TaskDefinition, TaskResult
-from mini_opencode.services.evaluation.task_evaluator import TaskEvaluator
+from evaluation.models import ABTestResult, TaskDefinition, TaskResult
+from evaluation.task_evaluator import TaskEvaluator
 
 logger = structlog.get_logger(__name__)
 

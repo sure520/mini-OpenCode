@@ -194,10 +194,10 @@ class ToadConversation(Vertical):
             self._current_agent_block.update_content(text)
             if self._auto_scroll_during_stream:
                 self.call_after_refresh(self._scroll_to_end)
-    
+
     async def finalize_agent_response(self) -> None:
         """Finalize the current agent response block after streaming completes.
-        
+
         This cleans up the MarkdownStream and ensures the widget is stable.
         """
         if self._current_agent_block:

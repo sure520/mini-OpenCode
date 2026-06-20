@@ -9,7 +9,6 @@ input, allowing quick discovery and completion of slash commands.
 
 from __future__ import annotations
 
-from typing import Any
 
 from textual import on
 from textual.app import ComposeResult

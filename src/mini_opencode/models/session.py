@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from .ids import SessionId, generate_session_id
+from .ids import SessionId
 
 
 @dataclass

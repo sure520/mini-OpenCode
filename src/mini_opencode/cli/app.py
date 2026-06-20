@@ -13,9 +13,10 @@ The actual Toad-style layout (sidebar + conversation) lives in
 from __future__ import annotations
 
 import asyncio
+import signal
+import sys
 from typing import Any
 
-from langchain_core.messages import AIMessage
 from textual.app import App
 from textual.binding import Binding
 from textual.css.query import NoMatches
@@ -92,6 +93,8 @@ class ConsoleApp(App[Any]):
         self._is_generating = False
         self._current_worker: Worker | None = None
         self._main_screen: MainScreen | None = None
+        self._shutdown_requested = False
+        self._signal_count = 0  # Track repeated signals for force-quit
 
         # Initialize controllers (they hold a reference to the app).
         self.agent_controller = AgentController(self)
@@ -135,10 +138,74 @@ class ConsoleApp(App[Any]):
         asyncio.create_task(self.agent_controller.init_agent())
         self.set_interval(2.0, self._check_system_theme)
 
+        # Register OS signal handlers for graceful shutdown
+        self._register_signal_handlers()
+
     def _check_system_theme(self) -> None:
         new_theme = "dark" if is_dark_mode() else "light"
         if self.theme != new_theme:
             self.theme = new_theme
+
+    # ------------------------------------------------------------------
+    # Signal handling for graceful shutdown
+    # ------------------------------------------------------------------
+
+    def _register_signal_handlers(self) -> None:
+        """Register SIGINT/SIGTERM handlers for graceful shutdown.
+
+        Uses ``loop.add_signal_handler`` (asyncio-safe) instead of
+        ``signal.signal`` to avoid threading issues.
+        Not available on Windows — falls back to Textual's default.
+        """
+        if sys.platform == "win32":
+            # Windows: add_signal_handler is not supported.
+            # Textual's built-in Ctrl+C handling is sufficient.
+            return
+        try:
+            loop = asyncio.get_running_loop()
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                loop.add_signal_handler(sig, self._on_shutdown_signal, sig)
+        except (NotImplementedError, RuntimeError):
+            pass  # Platform doesn't support it
+
+    def _on_shutdown_signal(self, sig: signal.Signals) -> None:
+        """Handle OS shutdown signals.
+
+        First signal: request graceful cancel of current agent work.
+        Second signal: force exit immediately.
+        """
+        self._signal_count += 1
+
+        if self._signal_count >= 2:
+            # Force quit on repeated signal
+            self.exit()
+            return
+
+        if self._is_generating:
+            # Cancel the running agent gracefully
+            self._shutdown_requested = True
+            self.agent_controller._cancelled = True
+            if self._current_worker and not self._current_worker.is_finished:
+                self._current_worker.cancel()
+        else:
+            # Not generating — exit immediately with cleanup
+            self.run_worker(self._graceful_exit())
+
+    async def _graceful_exit(self) -> None:
+        """Save state and clean up before exiting.
+
+        Ensures the checkpoint is persisted so the session can be
+        resumed on next launch.
+        """
+        try:
+            await self.agent_controller.save_current_history()
+        except Exception:
+            pass
+        try:
+            await self.agent_controller.cleanup()
+        except Exception:
+            pass
+        self.exit()
 
     # ------------------------------------------------------------------
     # Query routing: prefer MainScreen so controllers keep working even

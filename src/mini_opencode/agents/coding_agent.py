@@ -1,4 +1,3 @@
-import os
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +11,7 @@ from mini_opencode.agents.middleware import MemoryMiddleware
 from mini_opencode.agents.subagents_workflow import _get_platform_info
 from mini_opencode.config import get_config_section
 from mini_opencode.logging_config import get_agent_logger
-from mini_opencode.models import init_chat_model, get_model_for_request
+from mini_opencode.models import get_model_for_request
 from mini_opencode.prompts import apply_prompt_template
 from mini_opencode.prompts.templates.prompts import SUMMARY_TEMPLATE
 from mini_opencode.services.memory.tiered_memory import TieredMemoryManager
@@ -50,7 +49,7 @@ TOOL_MAP = {
 
 
 def create_coding_agent(
-    plugin_tools: list[BaseTool] = [],
+    plugin_tools: list[BaseTool] | None = None,
     checkpointer: BaseCheckpointSaver | None = None,
     memory_service: MemoryService | None = None,
     tiered_memory: TieredMemoryManager | None = None,
@@ -71,6 +70,7 @@ def create_coding_agent(
         The coding agent.
     """
     log = get_agent_logger()
+    plugin_tools = plugin_tools or []
 
     # Initialize model - use gateway if enabled, otherwise legacy mode
     model = get_model_for_request(agent_mode=agent_mode, has_images=False)
@@ -141,7 +141,7 @@ def create_coding_agent(
         tiered_memory=tiered_memory,
         memory_service=memory_service,
     )
-    # TODO: Currently, the summarization model is hardcoded, 
+    # TODO: Currently, the summarization model is hardcoded,
     # And support for passing in a custom summarization model will be provided later.
     summary_middleware = SummarizationMiddleware(
         model=model,

@@ -12,8 +12,8 @@ from typing import Any
 from uuid import uuid4
 
 import structlog
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
-from langchain_core.tools import BaseTool, tool
+from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.tools import BaseTool
 
 from mini_opencode.agents.types import (
     CoordinationPhase,
@@ -412,19 +412,18 @@ Remember: For simple requests, a single task may be sufficient.
 
             results_summary.append(summary)
 
-        aggregation_prompt = f"""Please synthesize the results from all completed tasks into a coherent response for the user.
-
-## Original Request
-{plan.parent_task.original_request}
-
-## Task Results
-{chr(10).join(results_summary)}
-
-## Instructions
-1. Summarize what was accomplished
-2. Highlight any errors or issues that need attention
-3. Provide a clear, user-friendly response
-"""
+        aggregation_prompt = (
+            "Please synthesize the results from all completed tasks "
+            "into a coherent response for the user.\n\n"
+            "## Original Request\n"
+            f"{plan.parent_task.original_request}\n\n"
+            "## Task Results\n"
+            f"{chr(10).join(results_summary)}\n\n"
+            "## Instructions\n"
+            "1. Summarize what was accomplished\n"
+            "2. Highlight any errors or issues that need attention\n"
+            "3. Provide a clear, user-friendly response\n"
+        )
 
         messages = [
             SystemMessage(content="You are a helpful assistant summarizing task results."),

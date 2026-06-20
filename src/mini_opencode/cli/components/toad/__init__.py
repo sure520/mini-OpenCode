@@ -19,19 +19,21 @@ from .toad_prompt import ToadPrompt
 from .toad_sidebar import SideBar
 from .toad_throbber import Throbber
 from .plan_view import PlanView
+from .status_bar import StatusBar
 
 __all__ = [
     "AgentResponseBlock",
     "DiffBlock",
     "FileContentBlock",
+    "PlanView",
     "QuestionCard",
     "ShellResultBlock",
     "SideBar",
     "SlashCommandMenu",
+    "StatusBar",
     "Throbber",
     "ToadConversation",
     "ToadPrompt",
     "ToolCallBlock",
-    "PlanView",
     "UserInputBlock",
 ]

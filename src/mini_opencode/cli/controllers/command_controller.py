@@ -1,12 +1,16 @@
+from pathlib import Path
 from typing import Any
 
-from langchain_core.messages import AIMessage
 from textual.app import App
 
 from mini_opencode import project
 from mini_opencode.cli.components.toad import ToadConversation
 from mini_opencode.models.ids import SessionId
+from mini_opencode.services.conversation_exporter import ConversationExporter
+from mini_opencode.services.log_query import LogQueryService
 from mini_opencode.services.session_history import SessionHistoryReader
+from mini_opencode.skills import load_skills, validate_skills
+from mini_opencode.skills.dependency_checker import get_load_order
 
 from .agent_controller import AgentController
 
@@ -23,7 +27,11 @@ class CommandController:
         "/resume",
         "/exit",
         "/quit",
+        "/export",
+        "/logs",
         "/mcp-reload",
+        "/mcp-status",
+        "/skills",
         "/workflow",
         "/memory",
         "/sandbox",
@@ -35,7 +43,11 @@ class CommandController:
         "/resume": "List or resume previous sessions",
         "/exit": "Exit the application",
         "/quit": "Exit the application",
+        "/export": "Export conversation to Markdown or JSON (/export [md|json])",
+        "/logs": "Query structured logs (/logs [keyword] [--level L] [--file F])",
         "/mcp-reload": "Reload MCP tools",
+        "/mcp-status": "Show MCP server status",
+        "/skills": "Show loaded skills with versions and dependencies",
         "/workflow": "Toggle workflow mode (on|off|status)",
         "/memory": "Show memory stats or clear (stats|clear)",
         "/sandbox": "Show sandbox status",
@@ -62,8 +74,16 @@ class CommandController:
             self.handle_resume_command(args)
         elif cmd == "/exit" or cmd == "/quit":
             self.app.run_worker(self.action_quit())
+        elif cmd == "/export":
+            self.app.run_worker(self.handle_export_command(args))
+        elif cmd == "/logs":
+            self.handle_logs_command(args)
         elif cmd == "/mcp-reload":
             self.app.run_worker(self.handle_mcp_reload_command())
+        elif cmd == "/mcp-status":
+            self.agent_controller.show_mcp_status()
+        elif cmd == "/skills":
+            self.handle_skills_command(args)
         elif cmd == "/workflow":
             self.handle_workflow_command(args)
         elif cmd == "/memory":
@@ -149,6 +169,141 @@ class CommandController:
     async def handle_mcp_reload_command(self) -> None:
         """Handle the /mcp-reload command to manually reload MCP tools."""
         await self.agent_controller.reload_mcp_tools()
+
+    # ==================== Export ====================
+
+    async def handle_export_command(self, args: list[str]) -> None:
+        """Handle /export [md|json] command.
+
+        Exports the current conversation to a Markdown or JSON file
+        in the project's ``exports/`` directory.
+        """
+        conv = self._conv()
+        fmt = args[0].lower() if args else "md"
+        if fmt not in ("md", "json"):
+            conv.add_shell_result("Usage: /export [md|json]")
+            return
+
+        agent = self.agent_controller._coding_agent
+        session_mgr = self.agent_controller.session_manager
+        if not agent:
+            conv.add_shell_result("Agent not initialized.")
+            return
+
+        # Fetch messages from the checkpointer state
+        try:
+            state = await agent.aget_state(session_mgr.session.config)
+            messages = (
+                state.values.get("messages", [])
+                if state and hasattr(state, "values")
+                else []
+            )
+        except Exception as e:
+            conv.add_shell_result(f"Failed to read messages: {e}")
+            return
+
+        if not messages:
+            conv.add_shell_result("No messages to export.")
+            return
+
+        # Export
+        exporter = ConversationExporter()
+        proj_root = Path(project.root_dir)
+
+        if fmt == "json":
+            content = exporter.to_json(
+                messages,
+                session_id=session_mgr.session_id,
+                title=session_mgr.session.title,
+            )
+        else:
+            content = exporter.to_markdown(
+                messages,
+                session_title=session_mgr.session.title,
+            )
+
+        try:
+            filepath = exporter.export_to_file(
+                content, fmt, proj_root, session_mgr.session_id,
+            )
+            conv.add_shell_result(f"Conversation exported to: {filepath}")
+        except Exception as e:
+            conv.add_shell_result(f"Export failed: {e}")
+
+    # ==================== Logs ====================
+
+    def handle_logs_command(self, args: list[str]) -> None:
+        """Handle /logs [keyword] [--level L] [--file F] [--list] command.
+
+        Query structured JSON log files from the project's log directory.
+        """
+        conv = self._conv()
+
+        # Parse arguments
+        keyword: str | None = None
+        level: str | None = None
+        log_file: str | None = None
+        list_mode = False
+
+        i = 0
+        while i < len(args):
+            if args[i] == "--level" and i + 1 < len(args):
+                level = args[i + 1].upper()
+                i += 2
+            elif args[i] == "--file" and i + 1 < len(args):
+                log_file = args[i + 1]
+                i += 2
+            elif args[i] == "--list":
+                list_mode = True
+                i += 1
+            elif not args[i].startswith("--"):
+                keyword = args[i]
+                i += 1
+            else:
+                i += 1
+
+        # Determine log directory
+        from mini_opencode.logging_config import LOG_DIR, _current_project_slug
+        slug = _current_project_slug
+        log_dir = LOG_DIR / slug if slug else LOG_DIR
+
+        service = LogQueryService(log_dir)
+
+        if list_mode:
+            files = service.list_files()
+            if not files:
+                conv.add_shell_result(f"No log files found in {log_dir}")
+                return
+            conv.add_shell_result(f"Log files in {log_dir}:")
+            for f in files:
+                conv.add_shell_result(
+                    f"  {f['name']}  ({f['size_kb']} KB, {f['line_count']} lines, {f['modified']})"
+                )
+            return
+
+        # Query
+        entries = service.query(
+            level=level, keyword=keyword, logger_name=None,
+            log_file=log_file, limit=30,
+        )
+
+        if not entries:
+            filters = []
+            if keyword:
+                filters.append(f"keyword={keyword}")
+            if level:
+                filters.append(f"level={level}")
+            if log_file:
+                filters.append(f"file={log_file}")
+            conv.add_shell_result(
+                "No log entries found"
+                + (f" ({', '.join(filters)})" if filters else "")
+            )
+            return
+
+        conv.add_shell_result(f"Log entries ({len(entries)} results):")
+        for entry in entries:
+            conv.add_shell_result(f"  {entry.format_compact()}")
 
     # ==================== New Commands ====================
 
@@ -238,6 +393,51 @@ class CommandController:
             )
         else:
             conv.add_shell_result("Sandbox: not configured")
+
+    # ==================== Skills ====================
+
+    def handle_skills_command(self, args: list[str]) -> None:
+        """Handle /skills command — list loaded skills with version and dependency info."""
+        conv = self._conv()
+        skills_dir = Path(project.root_dir) / "skills"
+
+        skills = load_skills(skills_dir)
+        if not skills:
+            conv.add_shell_result(
+                f"No skills found in {skills_dir}"
+            )
+            return
+
+        # Validate dependencies
+        report = validate_skills(skills)
+        load_order = get_load_order(skills)
+
+        conv.add_shell_result(
+            f"Skills ({len(skills)} loaded from {skills_dir}):"
+        )
+        for skill in skills:
+            version_tag = f" v{skill.version}" if skill.version else ""
+            deps_tag = ""
+            if skill.dependencies:
+                deps_tag = f"  deps=[{', '.join(skill.dependencies)}]"
+            conv.add_shell_result(
+                f"  {skill.name}{version_tag}{deps_tag}"
+            )
+            if skill.description:
+                # Truncate long descriptions for display
+                desc = skill.description
+                if len(desc) > 80:
+                    desc = desc[:77] + "..."
+                conv.add_shell_result(f"    {desc}")
+
+        # Show load order
+        conv.add_shell_result(
+            f"Load order: {' → '.join(load_order)}"
+        )
+
+        # Show dependency validation report
+        if not report.valid:
+            conv.add_shell_result(report.format_report())
 
     # ==================== Existing ====================
 

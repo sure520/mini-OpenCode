@@ -357,7 +357,7 @@ class ChatInput(Container):
                 terminal_view.write(f"[DEBUG] Button pressed. _is_generating={self._is_generating}\n")
             except Exception:
                 pass
-            
+
             if self._is_generating:
                 try:
                     terminal_view = self.query_one("#terminal-view", TerminalView)

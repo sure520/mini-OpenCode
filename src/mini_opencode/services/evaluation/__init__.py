@@ -51,30 +51,11 @@ from typing import Any
 import structlog
 
 from mini_opencode.models.evaluation import (
-    ABTestResult,
     EvaluationSnapshot,
     HealthStatus,
     MetricCategory,
     TARGET_THRESHOLDS,
-    TaskDefinition,
-    TaskResult,
 )
-
-from mini_opencode.services.evaluation.task_evaluator import (
-    TaskEvaluator,
-    create_file_task,
-    create_refactor_task,
-)
-from mini_opencode.services.evaluation.regression import (
-    RegressionCase,
-    RegressionResult,
-    RegressionTester,
-)
-from mini_opencode.services.evaluation.ab_comparison import (
-    ABComparator,
-    ABConfig,
-)
-from mini_opencode.services.evaluation.report_generator import ReportGenerator
 
 logger = structlog.get_logger()
 
@@ -886,7 +867,6 @@ def reset_metrics_collector() -> None:
 
 
 __all__ = [
-    # Original exports
     "MetricsCollector",
     "RetrievalMetrics",
     "ToolMetrics",
@@ -900,17 +880,4 @@ __all__ = [
     "TARGET_THRESHOLDS",
     "get_metrics_collector",
     "reset_metrics_collector",
-    # New evaluation exports
-    "TaskDefinition",
-    "TaskResult",
-    "ABTestResult",
-    "TaskEvaluator",
-    "create_file_task",
-    "create_refactor_task",
-    "RegressionCase",
-    "RegressionResult",
-    "RegressionTester",
-    "ABComparator",
-    "ABConfig",
-    "ReportGenerator",
 ]

@@ -9,7 +9,7 @@ class FileCache:
 
     def __init__(self, max_size: int = 100):
         """初始化文件缓存
-        
+
         Args:
             max_size: 缓存最大容量
         """
@@ -18,10 +18,10 @@ class FileCache:
 
     def _get_file_hash(self, file_path: str) -> Optional[str]:
         """获取文件哈希值
-        
+
         Args:
             file_path: 文件路径
-            
+
         Returns:
             文件哈希值，文件不存在返回 None
         """
@@ -37,10 +37,10 @@ class FileCache:
 
     def get(self, file_path: str) -> Optional[str]:
         """获取缓存的文件内容
-        
+
         Args:
             file_path: 文件路径
-            
+
         Returns:
             缓存的文件内容，未缓存或文件已变化返回 None
         """
@@ -57,7 +57,7 @@ class FileCache:
 
     def set(self, file_path: str, content: str) -> None:
         """设置文件缓存
-        
+
         Args:
             file_path: 文件路径
             content: 文件内容
@@ -78,7 +78,7 @@ class FileCache:
 
     def clear(self, file_path: Optional[str] = None) -> None:
         """清理缓存
-        
+
         Args:
             file_path: 要清理的文件路径，None 表示清理所有缓存
         """
@@ -90,7 +90,7 @@ class FileCache:
 
     def size(self) -> int:
         """获取缓存大小
-        
+
         Returns:
             缓存中的文件数量
         """

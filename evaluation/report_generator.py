@@ -7,6 +7,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from evaluation.models import EvalSuiteResult
+
 
 class ReportGenerator:
     """Generate evaluation reports in Markdown and JSON formats."""
@@ -80,6 +82,116 @@ class ReportGenerator:
             report_path.write_text(report, encoding="utf-8")
 
         return report
+
+    # ==================== End-to-End Eval Reports ====================
+
+    @staticmethod
+    def generate_eval_report(
+        suite_result: EvalSuiteResult,
+        output_dir: str | Path | None = None,
+    ) -> str:
+        """生成端到端评测的 Markdown 报告。
+
+        Args:
+            suite_result: 评测套件汇总结果
+            output_dir: 可选输出目录
+
+        Returns:
+            Markdown 格式报告字符串
+        """
+        lines = [
+            f"## 评测报告: {suite_result.dataset_name}",
+            "",
+            f"- 时间: {suite_result.timestamp.isoformat()[:19]}",
+            f"- 通过率: {suite_result.passed}/{suite_result.total_tasks} "
+            f"({suite_result.pass_rate:.1%})",
+            f"- 平均分: {suite_result.avg_composite_score:.3f}",
+            f"- Judge 总 token: {suite_result.total_judge_tokens}",
+            f"- Judge 总成本: ${suite_result.total_judge_cost_usd:.4f}",
+            "",
+            "### 详细结果",
+            "",
+            "| 任务 | 类别 | 综合分 | 规则通过 | LLM评分 | 耗时 | 状态 |",
+            "|------|------|--------|----------|---------|------|------|",
+        ]
+
+        for r in suite_result.results:
+            status = "PASS" if r.composite_score >= 0.6 else "FAIL"
+            rule_passed = sum(1 for v in r.rule_results.values() if v)
+            rule_total = len(r.rule_results)
+            llm_avg = (
+                sum(r.llm_scores.values()) / len(r.llm_scores)
+                if r.llm_scores
+                else 0
+            )
+            lines.append(
+                f"| {r.task_name} | {r.category} | "
+                f"{r.composite_score:.3f} | "
+                f"{rule_passed}/{rule_total} | "
+                f"{llm_avg:.1f}/5 | "
+                f"{r.elapsed_ms / 1000:.1f}s | "
+                f"{status} |"
+            )
+
+        # LLM 评判详情
+        lines.extend([
+            "",
+            "### LLM 评判详情",
+            "",
+        ])
+
+        for r in suite_result.results:
+            lines.append(f"**{r.task_name}** (综合分: {r.composite_score:.3f})")
+            lines.append("")
+            if r.llm_scores:
+                for dim, score in r.llm_scores.items():
+                    lines.append(f"- {dim}: {score}/5")
+            if r.llm_reasoning:
+                lines.append(f"- 总评: {r.llm_reasoning[:300]}")
+            lines.append("")
+
+        report = "\n".join(lines)
+
+        if output_dir:
+            out_path = Path(output_dir)
+            out_path.mkdir(parents=True, exist_ok=True)
+            date_str = suite_result.timestamp.strftime("%Y%m%d")
+            report_path = out_path / f"eval_{suite_result.dataset_name}_{date_str}.md"
+            report_path.write_text(report, encoding="utf-8")
+
+        return report
+
+    @staticmethod
+    def generate_eval_json_report(
+        suite_result: EvalSuiteResult,
+        output_dir: str | Path | None = None,
+    ) -> str:
+        """生成 JSON 格式的评测报告（用于 CI/CD 集成）。
+
+        Args:
+            suite_result: 评测套件汇总结果
+            output_dir: 可选输出目录
+
+        Returns:
+            JSON 字符串
+        """
+        json_str = json.dumps(
+            suite_result.to_dict(),
+            ensure_ascii=False,
+            indent=2,
+            default=str,
+        )
+
+        if output_dir:
+            out_path = Path(output_dir)
+            out_path.mkdir(parents=True, exist_ok=True)
+            date_str = suite_result.timestamp.strftime("%Y%m%d")
+            report_path = (
+                out_path / f"eval_{suite_result.dataset_name}_{date_str}.json"
+            )
+            report_path.write_text(json_str, encoding="utf-8")
+
+        return json_str
 
     @staticmethod
     def generate_json_report(

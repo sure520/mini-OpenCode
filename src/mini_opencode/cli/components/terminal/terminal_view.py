@@ -157,20 +157,20 @@ class TerminalView(VerticalScroll):
     def _update_selection(self) -> None:
         """Update selection highlighting"""
         self._clear_selection()
-        
+
         if self._selection_start is None or self._selection_end is None:
             return
-        
+
         children = list(self.children)
         if not children:
             return
-        
+
         start_idx = min(self._selection_start, self._selection_end)
         end_idx = max(self._selection_start, self._selection_end)
-        
+
         start_idx = max(0, min(start_idx, len(children) - 1))
         end_idx = max(0, min(end_idx, len(children) - 1))
-        
+
         for i in range(start_idx, end_idx + 1):
             if i < len(children):
                 child = children[i]
@@ -197,7 +197,7 @@ class TerminalView(VerticalScroll):
         children = list(self.children)
         if not children:
             return 0
-        
+
         item_height = 1
         index = int(absolute_y / item_height)
         return max(0, min(index, len(children) - 1))
@@ -226,7 +226,7 @@ class TerminalView(VerticalScroll):
                 item_index = self._get_item_index_at_y(event.y)
                 self._selection_end = item_index
                 self._update_selection()
-                
+
                 auto_scroll_margin = 3
                 if event.y < auto_scroll_margin:
                     self.scroll_target_y = max(0, self.scroll_target_y - 2)

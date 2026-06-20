@@ -113,7 +113,6 @@ from langchain_core.tools import BaseTool, tool
 from langgraph.graph import END, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 from langgraph.types import interrupt
-from langgraph.config import get_stream_writer
 
 from mini_opencode.agents.middleware.message_validation import fix_incomplete_tool_calls
 from mini_opencode.agents.state import MultiAgentState
@@ -124,7 +123,6 @@ from mini_opencode.skills import load_skills
 from mini_opencode.tools import (
     bash_tool,
     edit_tool,
-    get_today_date_tool,
     grep_tool,
     ls_tool,
     question_tool,
@@ -569,7 +567,12 @@ async def question_handler(state: dict[str, Any]) -> dict[str, Any]:
         # supervisor can see it in the next iteration.
         # Also record the tool_call_id in processed_hitl_ids so
         # this question is never re-triggered.
-        log.info("hitl_resumed", question=payload.get("question", "")[:80], answer=str(user_answer)[:200], tool_call_id=msg_id)
+        log.info(
+            "hitl_resumed",
+            question=payload.get("question", "")[:80],
+            answer=str(user_answer)[:200],
+            tool_call_id=msg_id,
+        )
         return {
             "messages": [HumanMessage(content=str(user_answer))],
             "processed_hitl_ids": [msg_id],
@@ -1545,7 +1548,6 @@ def create_subagents_for_debug(config: dict[str, Any]) -> Any:
     Returns:
         Compiled supervisor agent ready for invocation.
     """
-    from mini_opencode import project
 
     # Use the centralized project initialization
     # project module already handles PROJECT_ROOT env var on import

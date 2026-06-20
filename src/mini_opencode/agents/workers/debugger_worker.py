@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any
 
 import structlog
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+from langchain_core.messages import HumanMessage
 from langchain_core.tools import BaseTool
 
 from mini_opencode.agents.types import SubTask, WorkerResult

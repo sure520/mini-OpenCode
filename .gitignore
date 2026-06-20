@@ -75,3 +75,6 @@ ai_reference/
 .claude/secrets.json
 # 系统自动生成临时会话文件
 .claude/*.tmp
+
+*.json
+*.jsonl

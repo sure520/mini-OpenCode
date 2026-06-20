@@ -51,7 +51,7 @@ DANGEROUS_PATTERNS = [
 # Unix/Linux allowed commands
 ALLOWED_COMMANDS_UNIX = [
     "ls", "cd", "mkdir", "rmdir", "touch", "cp", "mv", "cat",
-    "git", "python", "python3", "pip", "pip3", "uv", "make", 
+    "git", "python", "python3", "pip", "pip3", "uv", "make",
     "npm", "yarn", "pnpm",
     "echo", "grep", "find", "head", "tail", "wc", "sort", "uniq",
     "tar", "zip", "unzip", "curl", "wget", "ping", "ps", "top",
@@ -144,11 +144,34 @@ def is_dangerous_command(command: str) -> bool:
 
 
 def is_allowed_command(command: str) -> bool:
-    """Check if a command is allowed."""
-    # Extract the main command
-    main_command = command.split()[0] if command.strip() else ""
-    allowed_commands = _get_allowed_commands()
-    return main_command in allowed_commands
+    """Check if ALL sub-commands in a pipeline/chain are allowed.
+
+    Splits the command on shell operators (;, |, &&, ||) and validates
+    that every individual sub-command's first word is in the allowlist.
+    This prevents bypasses like ``ls; rm -rf /`` or ``ls && dangerous``.
+    """
+    allowed_commands = set(_get_allowed_commands())
+
+    # Split on shell chain/pipe operators: ;  |  &&  ||
+    # We intentionally keep the regex simple — false positives (blocking
+    # a legitimate command) are acceptable; false negatives (allowing a
+    # dangerous one) are not.
+    segments = re.split(r'[;|]|&&|\|\|', command)
+
+    for segment in segments:
+        segment = segment.strip()
+        if not segment:
+            continue
+        # Handle leading environment assignments (e.g. VAR=val cmd ...)
+        words = segment.split()
+        first_word = words[0] if words else ""
+        # Skip env-var assignments like `FOO=bar`
+        while '=' in first_word and not first_word.startswith('=') and len(words) > 1:
+            words = words[1:]
+            first_word = words[0]
+        if first_word not in allowed_commands:
+            return False
+    return True
 
 
 @tool("bash")
@@ -178,7 +201,7 @@ def bash_tool(
         reset_cwd: Whether to reset the current working directory to the project root directory.
         timeout: Maximum time to wait for the command to complete (in seconds). Default is 60.
         use_sandbox: Whether to use sandbox execution. None = auto-detect from config.
-        
+
     Returns:
         str: The command output if successful, or error message if failed
     """
@@ -311,6 +334,6 @@ def _execute_in_sandbox(command: str, timeout: int) -> str | None:
                 return f"[Sandbox] {result.output or result.error_message}"
         finally:
             loop.close()
-    except Exception as e:
+    except Exception:
         # Log and fall through to direct execution
         return None
