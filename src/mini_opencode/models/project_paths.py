@@ -45,6 +45,7 @@ class ProjectPaths:
         checkpoints_db: ``{sessions_dir}/checkpoints.db``
         last_session_file: ``{sessions_dir}/last_session.txt``
         history_dir: ``{sessions_dir}/history/``
+        archive_dir: ``{sessions_dir}/history/archive/``
         logs_dir: ``~/.mini-opencode/logs/{slug}/``
     """
 
@@ -54,6 +55,7 @@ class ProjectPaths:
     checkpoints_db: Path
     last_session_file: Path
     history_dir: Path
+    archive_dir: Path
     logs_dir: Path
 
     @classmethod
@@ -76,6 +78,7 @@ class ProjectPaths:
             checkpoints_db=sessions_dir / "checkpoints.db",
             last_session_file=sessions_dir / "last_session.txt",
             history_dir=sessions_dir / "history",
+            archive_dir=sessions_dir / "history" / "archive",
             logs_dir=APP_HOME / "logs" / slug,
         )
 
@@ -83,4 +86,5 @@ class ProjectPaths:
         """Create all storage directories if they don't exist."""
         self.sessions_dir.mkdir(parents=True, exist_ok=True)
         self.history_dir.mkdir(parents=True, exist_ok=True)
+        self.archive_dir.mkdir(parents=True, exist_ok=True)
         self.logs_dir.mkdir(parents=True, exist_ok=True)

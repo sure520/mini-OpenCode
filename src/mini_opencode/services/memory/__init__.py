@@ -1,32 +1,37 @@
-"""Tiered memory system for hierarchical memory management.
+"""Memory system — engineered architecture with pluggable providers.
 
-This module provides a three-tier memory architecture:
-- Short-term Memory: Current session messages (cleared on session end)
-- Working Memory: Current task context (24h TTL)
-- Long-term Memory: Permanent storage via Mem0 with time decay and importance scoring
+New architecture (hermes-agent aligned):
+- MemoryProvider ABC: Pluggable provider lifecycle contract
+- MemoryManager: Single orchestration point for all providers
+- MemoryStore: Agent-driven file persistence (MEMORY.md / USER.md)
+- ContextCompressor: Multi-stage intelligent compression
+- Security: Injection/exfiltration scanning
+- StreamingContextScrubber: Memory-context tag filtering in streams
 
-Example usage:
-    from mini_opencode.services.memory import TieredMemoryManager, MemoryCategory
+Provider registration:
+    from mini_opencode.services.memory import MemoryManager, MemoryStore, Mem0Provider
 
-    # Initialize manager
-    manager = TieredMemoryManager(user_id="user123")
+    manager = MemoryManager()
+    manager.add_provider(MemoryStore(storage_dir=path))
+    manager.add_provider(Mem0Provider(user_id="user123"))
+    await manager.initialize_all(session_id="xxx")
 
-    # Add to short-term memory
-    manager.add_message("User asked about Python decorators")
-
-    # Add task context
-    manager.add_task_context(
-        task_id="task1",
-        content="Working on implementing caching decorator"
-    )
-
-    # Search with relevance scoring
-    results = await manager.search_all_tiers("decorators")
-
-    # Apply user feedback
-    manager.apply_feedback(memory_id, FeedbackSignal.THUMBS_UP)
+Legacy (preserved for backward compat):
+- TieredMemoryManager, ShortTermStore, WorkingStore
+- DecayCalculator, ImportanceScorer
 """
 
+# -- New architecture exports --
+from .compressor import ContextCompressor
+from .local_store import LocalMemoryProvider
+from .manager import MemoryManager, build_memory_context_block, sanitize_context
+from .mem0_provider import Mem0Provider
+from .provider import MemoryProvider
+from .scrubber import StreamingContextScrubber
+from .security import scan_memory_content
+from .store import MemoryStore
+
+# -- Legacy exports (backward compat) --
 from ._mem0_utils import init_mem0_client  # noqa: F401
 from .decay import (
     DecayCalculator,
@@ -61,6 +66,17 @@ from .types import (
 )
 
 __all__ = [
+    # New architecture
+    "MemoryProvider",
+    "MemoryManager",
+    "MemoryStore",
+    "ContextCompressor",
+    "Mem0Provider",
+    "LocalMemoryProvider",
+    "StreamingContextScrubber",
+    "build_memory_context_block",
+    "sanitize_context",
+    "scan_memory_content",
     # Types
     "Memory",
     "MemoryTier",
@@ -84,7 +100,7 @@ __all__ = [
     "ImportanceScorer",
     "ContentAnalyzer",
     "DEFAULT_FEEDBACK_WEIGHTS",
-    # Manager
+    # Legacy Manager
     "TieredMemoryManager",
     "ShortTermStore",
     "WorkingStore",

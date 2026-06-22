@@ -14,8 +14,14 @@ from mini_opencode.logging_config import get_agent_logger
 from mini_opencode.models import get_model_for_request
 from mini_opencode.prompts import apply_prompt_template
 from mini_opencode.prompts.templates.prompts import SUMMARY_TEMPLATE
+from mini_opencode.services.memory.compressor import ContextCompressor
+from mini_opencode.services.memory.local_store import LocalMemoryProvider
+from mini_opencode.services.memory.manager import MemoryManager
+from mini_opencode.services.memory.mem0_provider import Mem0Provider
+from mini_opencode.services.memory.store import MemoryStore
 from mini_opencode.services.memory.tiered_memory import TieredMemoryManager
 from mini_opencode.services.memory_service import MemoryService
+from mini_opencode.services.session_manager import SessionManager
 from mini_opencode.skills import load_skills
 from mini_opencode.tools import (
     bash_tool,
@@ -53,6 +59,8 @@ def create_coding_agent(
     checkpointer: BaseCheckpointSaver | None = None,
     memory_service: MemoryService | None = None,
     tiered_memory: TieredMemoryManager | None = None,
+    memory_manager: MemoryManager | None = None,
+    session_manager: SessionManager | None = None,
     agent_mode: str = "coding",
     **kwargs: Any,
 ) -> Any:
@@ -61,8 +69,10 @@ def create_coding_agent(
     Args:
         plugin_tools: Additional tools to add to the agent.
         checkpointer: Checkpointer to use for the agent.
-        memory_service: Memory service for long-term memory operations.
-        tiered_memory: Tiered memory manager for dynamic memory retrieval.
+        memory_service: Legacy memory service (fallback).
+        tiered_memory: Legacy tiered memory manager (fallback).
+        memory_manager: New MemoryManager orchestrator (preferred).
+        session_manager: Session manager for pre-compression archiving.
         agent_mode: Agent mode (coding, debugger, tester, manager).
         **kwargs: Additional keyword arguments to pass to the agent.
 
@@ -77,17 +87,18 @@ def create_coding_agent(
     model_name = getattr(model, 'model_name', None) or getattr(model, 'model', None) or str(type(model).__name__)
     log.info("model_initialized", model=str(model_name), agent_mode=agent_mode)
 
-    # Initialize memory service if not provided
-    if memory_service is None:
-        memory_enabled = get_config_section(['memory', 'enabled'])
-        memory_enabled = memory_enabled if isinstance(memory_enabled, bool) else True
-        memory_user_id = get_config_section(['memory', 'user_id'])
-        memory_user_id = (
-            memory_user_id if isinstance(memory_user_id, str) else 'default'
-        )
-        memory_service = MemoryService(
-            enabled=memory_enabled, user_id=memory_user_id
-        )
+    # --- New memory architecture: MemoryManager + Providers ---
+    if memory_manager is None:
+        memory_manager = _create_memory_manager()
+
+    # Create context compressor
+    context_length_cfg = get_config_section(['model', 'context_length'])
+    context_length = context_length_cfg if isinstance(context_length_cfg, int) else 128_000
+    compressor = ContextCompressor(
+        context_length=context_length,
+        threshold_percent=0.50,
+        summary_target_ratio=0.20,
+    )
 
     # Initialize tools
     enabled_tools_config = get_config_section(["tools", "enabled"])
@@ -124,8 +135,7 @@ def create_coding_agent(
         [f'- {skill.name}: {skill.path}\n  {skill.description}' for skill in skills]
     )
 
-    # Memory context is now dynamically injected by MemoryMiddleware
-    # on each model call, so we pass an empty string to the template.
+    # Memory context is dynamically injected by MemoryMiddleware
     system_prompt = apply_prompt_template(
         'coding_agent',
         PROJECT_ROOT=project.root_dir,
@@ -135,14 +145,14 @@ def create_coding_agent(
         MEMORY_CONTEXT='',
     )
 
-    # Create memory middleware for message validation and state-based memory injection.
-    # Memory retrieval now happens before agent invocation (see retrieve_memory_context).
+    # Create memory middleware (thin delegation to MemoryManager)
     memory_middleware = MemoryMiddleware(
-        tiered_memory=tiered_memory,
-        memory_service=memory_service,
+        memory_manager=memory_manager,
+        compressor=compressor,
+        session_manager=session_manager,
     )
-    # TODO: Currently, the summarization model is hardcoded,
-    # And support for passing in a custom summarization model will be provided later.
+
+    # Summarization middleware (kept for backward compat, compressor handles primary logic)
     summary_middleware = SummarizationMiddleware(
         model=model,
         trigger=("tokens", 200000),
@@ -164,13 +174,46 @@ def create_coding_agent(
         **kwargs,
     )
 
-    # Attach memory service and middleware to agent for callers to use
+    # Attach for callers to use
     agent.memory_service = memory_service  # type: ignore
     agent.memory_middleware = memory_middleware  # type: ignore
+    agent.memory_manager = memory_manager  # type: ignore
 
     log.info("coding_agent_created", total_tools=len(tools) + len(plugin_tools))
 
     return agent
+
+
+def _create_memory_manager() -> MemoryManager:
+    """Create and configure the MemoryManager with providers.
+
+    Registration strategy:
+    1. Always register builtin MemoryStore (file-based)
+    2. Register ONE external provider: Mem0 if available, else LocalMemoryProvider
+    """
+    log = get_agent_logger()
+    manager = MemoryManager()
+
+    # 1. Register builtin provider (MemoryStore — file persistence)
+    memory_dir = Path(project.root_dir) / '.mini-opencode' / 'memory'
+    builtin = MemoryStore(storage_dir=memory_dir)
+    manager.add_provider(builtin)
+
+    # 2. Register external provider (Mem0 or Local fallback)
+    memory_user_id = get_config_section(['memory', 'user_id'])
+    memory_user_id = memory_user_id if isinstance(memory_user_id, str) else 'default'
+
+    mem0 = Mem0Provider(user_id=memory_user_id)
+    if mem0.is_available():
+        manager.add_provider(mem0)
+        log.info("memory_provider_registered", provider="mem0")
+    else:
+        db_path = memory_dir / 'memories.db'
+        local = LocalMemoryProvider(db_path=db_path, user_id=memory_user_id)
+        manager.add_provider(local)
+        log.info("memory_provider_registered", provider="local (mem0 unavailable)")
+
+    return manager
 
 
 def create_coding_agent_for_debug(config: dict[str, Any]) -> Any:

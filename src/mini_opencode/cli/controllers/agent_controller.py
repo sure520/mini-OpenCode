@@ -276,6 +276,7 @@ class AgentController:
                 checkpointer=self._session.checkpointer,
                 memory_service=self._memory_service,
                 tiered_memory=self._tiered_memory,
+                session_manager=self._session,
                 agent_mode="coding",
             )
         except Exception as e:
@@ -916,6 +917,7 @@ class AgentController:
                 checkpointer=self._session.checkpointer,
                 memory_service=self._memory_service,
                 tiered_memory=self._tiered_memory,
+                session_manager=self._session,
             )
             self._subagents_runner = None
             max_iter = get_config_section(['workflow', 'max_fix_iterations'])
@@ -1045,6 +1047,7 @@ class AgentController:
                 checkpointer=self._session.checkpointer,
                 memory_service=self._memory_service,
                 tiered_memory=self._tiered_memory,
+                session_manager=self._session,
             )
 
         conv = self._conv()

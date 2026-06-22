@@ -154,14 +154,43 @@ class SessionManager:
         # Always persist the last session marker
         self._write_last_session_id(self._session.id)
 
+    async def archive_before_compression(self, messages: list[AnyMessage]) -> None:
+        """Archive complete messages to disk before context compression.
+
+        Called by MemoryMiddleware.abefore_agent when compression is about
+        to happen.  Saves a snapshot of the full message list so it can be
+        restored later for UI display or recovery.
+
+        Args:
+            messages: The complete message list before compression.
+        """
+        if not messages:
+            return
+        try:
+            self._history.archive_messages(
+                messages,
+                self._session.id,
+                project_root=self._project_root,
+            )
+            _log.info(
+                "pre_compression_archive_saved",
+                session_id=self._session.id,
+                message_count=len(messages),
+            )
+        except Exception as e:
+            _log.warning(
+                "pre_compression_archive_failed",
+                error=str(e),
+                session_id=self._session.id,
+            )
+
     async def load_messages(self, agent: Any) -> list[AnyMessage]:
         """Load messages for the current session.
 
-        **Primary**: Reads from the SqliteSaver checkpointer (survives
-        restarts, always consistent with agent state).
-
-        **Fallback**: Reads from HistoryManager JSON archive (useful if
-        the checkpointer was recreated or the DB was lost).
+        **Priority order**:
+        1. Pre-compression archive (complete messages before compression)
+        2. SqliteSaver checkpointer (survives restarts, may be compressed)
+        3. HistoryManager JSON archive (fallback if checkpointer is lost)
 
         Args:
             agent: A LangGraph compiled graph with ``aget_state()``.
@@ -171,7 +200,21 @@ class SessionManager:
         """
         config = self._session.config
 
-        # Primary: checkpointer
+        # 1. Priority: pre-compression archive (full messages)
+        try:
+            archive = self._history.load_archive(self._session.id)
+            if archive:
+                _log.info(
+                    "session_loaded",
+                    session_id=self._session.id,
+                    message_count=len(archive),
+                    source="pre_compression_archive",
+                )
+                return archive
+        except Exception as e:
+            _log.debug("archive_load_failed", error=str(e))
+
+        # 2. Fallback: checkpointer (may contain compressed messages)
         try:
             state = await agent.aget_state(config)
             if state and hasattr(state, "values"):
@@ -187,7 +230,7 @@ class SessionManager:
         except Exception as e:
             _log.debug("checkpointer_load_failed", error=str(e))
 
-        # Fallback: JSON history
+        # 3. Fallback: JSON history
         try:
             messages = self._history.load_session(self._session.id)
             if messages:

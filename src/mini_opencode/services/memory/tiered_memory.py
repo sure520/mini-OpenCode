@@ -1,5 +1,15 @@
 """Tiered memory manager for the hierarchical memory system.
 
+.. deprecated::
+    This module is superseded by the new provider-based architecture:
+    - MemoryProvider (provider.py) — pluggable provider ABC
+    - MemoryManager (manager.py) — provider orchestration
+    - MemoryStore (store.py) — file-based builtin provider
+    - Mem0Provider (mem0_provider.py) — Mem0 as provider
+    - LocalMemoryProvider (local_store.py) — SQLite FTS5 fallback
+
+    Kept for backward compatibility. Will be removed in a future version.
+
 This module provides the TieredMemoryManager which integrates:
 - Short-term Memory: Session messages (in-memory storage)
 - Working Memory: Task contexts (in-memory with TTL)
