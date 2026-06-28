@@ -285,3 +285,171 @@ class ReportGenerator:
             report_path.write_text(report, encoding="utf-8")
 
         return report
+
+    @staticmethod
+    async def generate_llm_summary_report(
+        experiment_results: dict[str, Any],
+        dataset_name: str,
+        output_dir: str | Path | None = None,
+    ) -> str:
+        """用 LLM 从结构化评测数据中生成分析性 Markdown 报告。
+
+        Args:
+            experiment_results: ``client.evaluate()`` 返回的 ``ExperimentResults`` 字典。
+            dataset_name: 数据集名称。
+            output_dir: 可选输出目录，写入 ``eval_{dataset}_{date}_llm.md``。
+
+        Returns:
+            LLM 生成的 Markdown 报告字符串。
+        """
+        metrics = _extract_metrics(experiment_results)
+
+        from mini_opencode.models import init_chat_model
+
+        model = init_chat_model()
+        prompt = _build_summary_prompt(dataset_name, metrics)
+        response = await model.ainvoke(prompt)
+        report = response.content if hasattr(response, "content") else str(response)
+
+        if output_dir:
+            out_path = Path(output_dir)
+            out_path.mkdir(parents=True, exist_ok=True)
+            date_str = datetime.now().strftime("%Y%m%d")
+            report_path = out_path / f"eval_{dataset_name}_{date_str}_llm.md"
+            report_path.write_text(report, encoding="utf-8")
+            print(f"LLM summary report saved: {report_path}")
+
+        return report
+
+
+# ==================== Helpers ====================
+
+
+def _extract_metrics(experiment_results: Any) -> dict[str, Any]:
+    """从 ExperimentResults 中提取结构化指标。
+
+    LangSmith 的 ExperimentResults 不是 dict，是专用对象（v0.3+），
+    提供 .to_pandas() 和 .experiment_name 属性。
+    """
+    # ExperimentResults 是一个纯类，不是 dict，不能用 .get()
+    # 接口: .experiment_name, .to_pandas(), .wait()
+
+    # 尝试通过 to_pandas() 提取结果
+    df = None
+    try:
+        df = experiment_results.to_pandas()
+    except Exception:
+        pass
+
+    # 尝试从内部 _results 属性提取
+    results_raw = getattr(experiment_results, "_results", None)
+    if results_raw is None:
+        results_raw = getattr(experiment_results, "results", None)
+
+    # 计算汇总统计
+    total = 0
+    feedback_scores: dict[str, list[float]] = {}
+    examples: list[dict[str, Any]] = []
+
+    if df is not None and not df.empty:
+        total = len(df)
+        # 从 DataFrame 提取 feedback 列
+        for col in df.columns:
+            if col.startswith("feedback."):
+                key = col.replace("feedback.", "")
+                values = df[col].dropna().tolist()
+                if values:
+                    feedback_scores[key] = [float(v) for v in values]
+
+        # 提取每行作为 example
+        for _, row in df.iterrows():
+            examples.append({
+                "input_prompt": str(row.get("input.prompt", ""))[:200],
+                "output": str(row.get("output.output", ""))[:300],
+                "error": row.get("error", None),
+            })
+    elif isinstance(results_raw, list):
+        total = len(results_raw)
+        for r in results_raw:
+            if hasattr(r, "feedback_stats") and r.feedback_stats:
+                for k, v in r.feedback_stats.items():
+                    if k not in feedback_scores:
+                        feedback_scores[k] = []
+                    feedback_scores[k].append(float(v) if hasattr(v, "avg") else float(v))
+            examples.append({
+                "input_prompt": str(getattr(getattr(r, "inputs", {}), "get", lambda k: "")("prompt", ""))[:200],
+                "output": str(getattr(getattr(r, "outputs", {}), "get", lambda k: "")("output", ""))[:300],
+                "error": getattr(r, "error", None),
+            })
+
+    # 汇总统计
+    feedback_stats = {}
+    for k, vals in feedback_scores.items():
+        if vals:
+            feedback_stats[k] = {
+                "avg": round(sum(vals) / len(vals), 4),
+                "count": len(vals),
+            }
+
+    return {
+        "total_examples": total,
+        "experiment_name": getattr(experiment_results, "experiment_name", "unknown"),
+        "feedback_stats": feedback_stats,
+        "run_stats": {},
+        "examples": examples[:20],
+    }
+
+
+def _build_summary_prompt(dataset_name: str, metrics: dict[str, Any]) -> list[dict[str, str]]:
+    """构建 LLM 报告生成的 prompt。"""
+    import json as _json
+
+    summary_json = _json.dumps(
+        {
+            "dataset": dataset_name,
+            "total_examples": metrics["total_examples"],
+            "feedback_stats": metrics["feedback_stats"],
+            "run_stats": metrics["run_stats"],
+        },
+        ensure_ascii=False,
+        indent=2,
+    )
+
+    examples_json = _json.dumps(
+        [
+            {
+                "input_prompt": str(e.get("input_prompt", ""))[:200],
+                "output_preview": str(e.get("output", ""))[:300],
+                "error": e.get("error"),
+                "feedback": e.get("feedback", {}),
+            }
+            for e in metrics["examples"]
+        ],
+        ensure_ascii=False,
+        indent=2,
+    )
+
+    return [
+        {
+            "role": "system",
+            "content": (
+                "你是 AI 编程助手的评测分析师。请根据下方结构化评测数据，"
+                "生成一份专业的 Markdown 评测报告。"
+                "\n\n要求：\n"
+                "1. 用自然段落叙述，不要仅列表格\n"
+                "2. 报告需包含：整体表现总结、各指标分析、亮点与不足、改进建议\n"
+                "3. 对评分异常的任务做重点分析\n"
+                "4. 使用中文撰写\n"
+                "5. 纯 Markdown 输出，不要包裹代码块"
+            ),
+        },
+        {
+            "role": "user",
+            "content": (
+                f"## 数据集: {dataset_name}\n\n"
+                f"### 汇总指标\n```json\n{summary_json}\n```\n\n"
+                f"### 各任务详情\n```json\n{examples_json}\n```\n\n"
+                "请生成完整的 Markdown 评测报告。"
+            ),
+        },
+    ]

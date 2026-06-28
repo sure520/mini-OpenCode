@@ -6,19 +6,21 @@
 1. 构造 LangGraph 输入并驱动 astream
 2. 聚合 AIMessageChunk 为完整文本输出
 3. 从 AIMessage.tool_calls 和 ToolMessage 中提取工具调用轨迹
-4. 支持超时控制
+4. 可选收集原始 Message 对象列表（用于 LangSmith trajectory 评估）
+5. 支持超时控制
 """
 
 from __future__ import annotations
 
 import asyncio
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import structlog
 from langchain_core.messages import (
     AIMessage,
+    BaseMessage,
     HumanMessage,
     ToolMessage,
 )
@@ -36,6 +38,8 @@ class AgentBridgeResult:
         elapsed_ms: 总耗时（毫秒）
         timed_out: 是否超时
         error: 错误信息（如有）
+        messages: 原始 LangChain Message 对象列表（用于 trajectory 评估，
+            仅当 invoke(collect_messages=True) 时填充）
     """
 
     output: str
@@ -43,6 +47,7 @@ class AgentBridgeResult:
     elapsed_ms: float
     timed_out: bool
     error: str | None = None
+    messages: list[BaseMessage] = field(default_factory=list)
 
 
 class AgentBridge:
@@ -69,12 +74,16 @@ class AgentBridge:
         self,
         prompt: str,
         timeout_seconds: int = 300,
+        collect_messages: bool = False,
     ) -> AgentBridgeResult:
         """调用 agent 并收集完整结果。
 
         Args:
             prompt: 用户输入文本
             timeout_seconds: 超时时间
+            collect_messages: 是否收集原始 LangChain Message 对象列表。
+                设为 True 时，结果中的 ``messages`` 字段将包含完整的消息历史，
+                可用于 LangSmith trajectory 评估。默认为 False 以保持向后兼容。
 
         Returns:
             AgentBridgeResult 包含输出、工具轨迹和耗时
@@ -82,6 +91,7 @@ class AgentBridge:
         user_message = HumanMessage(content=prompt)
         output_parts: list[str] = []
         tool_trace: list[dict[str, Any]] = []
+        raw_messages: list[BaseMessage] = [user_message] if collect_messages else []
         start = time.monotonic()
 
         try:
@@ -98,7 +108,10 @@ class AgentBridge:
                         pass
 
                     elif event_type == "updates":
-                        self._process_update(chunk, output_parts, tool_trace)
+                        self._process_update(
+                            chunk, output_parts, tool_trace,
+                            raw_messages if collect_messages else None,
+                        )
 
         except asyncio.TimeoutError:
             elapsed = (time.monotonic() - start) * 1000
@@ -113,6 +126,7 @@ class AgentBridge:
                 elapsed_ms=elapsed,
                 timed_out=True,
                 error=f"Timed out after {timeout_seconds}s",
+                messages=raw_messages,
             )
         except Exception as e:
             elapsed = (time.monotonic() - start) * 1000
@@ -123,6 +137,7 @@ class AgentBridge:
                 elapsed_ms=elapsed,
                 timed_out=False,
                 error=str(e),
+                messages=raw_messages,
             )
 
         elapsed = (time.monotonic() - start) * 1000
@@ -131,6 +146,7 @@ class AgentBridge:
             tool_trace=tool_trace,
             elapsed_ms=elapsed,
             timed_out=False,
+            messages=raw_messages,
         )
 
     @staticmethod
@@ -138,8 +154,16 @@ class AgentBridge:
         chunk: dict[str, Any],
         output_parts: list[str],
         tool_trace: list[dict[str, Any]],
+        raw_messages: list[BaseMessage] | None = None,
     ) -> None:
-        """处理 astream updates 事件，提取输出和工具轨迹。"""
+        """处理 astream updates 事件，提取输出和工具轨迹。
+
+        Args:
+            chunk: astream updates 事件数据
+            output_parts: 文本输出收集列表
+            tool_trace: 工具调用轨迹收集列表
+            raw_messages: 原始 Message 对象收集列表（None 表示不收集）
+        """
         if not isinstance(chunk, dict):
             return
 
@@ -152,6 +176,10 @@ class AgentBridge:
                 else []
             )
             for message in messages:
+                # 收集原始消息（用于 trajectory 评估）
+                if raw_messages is not None and isinstance(message, BaseMessage):
+                    raw_messages.append(message)
+
                 if isinstance(message, AIMessage):
                     # 收集文本输出
                     if message.content:

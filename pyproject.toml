@@ -29,6 +29,13 @@ dependencies = [
     "langgraph-checkpoint-sqlite==3.0.3",
 ]
 
+[project.optional-dependencies]
+eval-langsmith = [
+    "langsmith>=0.3.11",
+    "openevals",
+    "agentevals",
+]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
@@ -66,6 +73,7 @@ python_functions = "test_*"
 asyncio_mode = "auto"
 markers = [
     "integration: integration tests that require external services (Mem0, API endpoints, etc.)",
+    "langsmith: LangSmith evaluation test cases that sync to LangSmith datasets and experiments",
 ]
 
 [tool.mypy]

@@ -3,8 +3,7 @@
 核心设计:
 1. 构造评判 prompt，包含任务描述、Agent 输出、参考输出、评分维度
 2. 要求 LLM 返回结构化 JSON（每个维度的分数 + 理由）
-3. 使用 init_chat_model() 初始化 judge 模型
-4. 通过 config 中 eval.judge_model 指定 judge 专用模型，避免自我评估偏差
+3. Judge 模型默认使用项目配置的中国国内模型，避免自我评估偏差
 """
 
 from __future__ import annotations
@@ -102,40 +101,17 @@ class LLMJudge:
         """初始化 LLM 评判器。
 
         Args:
-            judge_model: 用于评判的 LLM 模型实例。若为 None，
-                         将从 config 的 eval.judge_model 配置初始化。
-            temperature: 评判温度（低温度保证一致性）
+            judge_model: 评判模型实例，默认使用项目配置的中国国内模型。
+            temperature: 评判温度（低温度保证一致性）。
         """
         self._model = judge_model
         self._temperature = temperature
 
     def _ensure_model(self) -> BaseChatModel:
-        """懒初始化 judge 模型。"""
         if self._model is not None:
             return self._model
-
-        # 尝试从 config 读取 judge 专用模型
-        try:
-            from mini_opencode.config.config import get_config
-
-            config = get_config()
-            judge_model_name = (config.get("eval") or {}).get("judge_model")
-        except Exception:
-            judge_model_name = None
-
-        if judge_model_name:
-            from langchain.chat_models import init_chat_model as lc_init
-
-            self._model = lc_init(
-                model=judge_model_name,
-                temperature=self._temperature,
-            )
-        else:
-            # fallback: 使用项目默认模型
-            from mini_opencode.models import init_chat_model
-
-            self._model = init_chat_model()
-
+        from mini_opencode.models import init_chat_model
+        self._model = init_chat_model()
         return self._model
 
     async def judge(

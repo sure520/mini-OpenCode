@@ -5,6 +5,8 @@ from textual.app import App
 
 from mini_opencode import project
 from mini_opencode.cli.components.toad import ToadConversation
+from mini_opencode.config import get_config_section
+from mini_opencode.config.config_writer import list_model_profiles
 from mini_opencode.models.ids import SessionId
 from mini_opencode.services.conversation_exporter import ConversationExporter
 from mini_opencode.services.log_query import LogQueryService
@@ -34,6 +36,7 @@ class CommandController:
         "/skills",
         "/workflow",
         "/memory",
+        "/model",
         "/sandbox",
     ]
 
@@ -50,6 +53,7 @@ class CommandController:
         "/skills": "Show loaded skills with versions and dependencies",
         "/workflow": "Toggle workflow mode (on|off|status)",
         "/memory": "Show memory stats or clear (stats|clear)",
+        "/model": "List or switch chat model (/model [name])",
         "/sandbox": "Show sandbox status",
     }
 
@@ -88,6 +92,8 @@ class CommandController:
             self.handle_workflow_command(args)
         elif cmd == "/memory":
             self.app.run_worker(self.handle_memory_command(args))
+        elif cmd == "/model":
+            self.handle_model_command(args)
         elif cmd == "/sandbox":
             self.handle_sandbox_command(args)
         else:
@@ -373,6 +379,44 @@ class CommandController:
                 conv.add_shell_result("No tiered memory to clear.")
         else:
             conv.add_shell_result("Usage: /memory [stats|clear]")
+
+    def handle_model_command(self, args: list[str]) -> None:
+        """Handle /model [name] command — list or switch chat model."""
+        conv = self._conv()
+
+        # Show current model + list profiles
+        current = get_config_section(["models", "chat_model"]) or {}
+        current_model = current.get("model", "(none)")
+        current_type = current.get("type", "")
+        conv.add_shell_result(f"Current model: {current_type}:{current_model}")
+
+        profiles = list_model_profiles()
+        if not profiles:
+            conv.add_shell_result("No model profiles configured.")
+            return
+
+        if not args:
+            # List available profiles
+            conv.add_shell_result(f"Available profiles ({len(profiles)}):")
+            for p in profiles:
+                marker = " *" if p.get("model") == current_model else ""
+                conv.add_shell_result(
+                    f"  {p.get('name', '?')}{marker}  ({p.get('type', '')}:{p.get('model', '')})"
+                )
+            conv.add_shell_result("Use /model <name> to switch.")
+            return
+
+        # Switch to the named profile
+        name = " ".join(args)
+        result = self.agent_controller.switch_chat_model(name)
+        if result == name:
+            activated = next(
+                (p for p in profiles if p.get("name") == name), {}
+            )
+            model_id = activated.get("model", name)
+            conv.add_shell_result(f"Switched to: {name} ({model_id})")
+        else:
+            conv.add_shell_result(result)
 
     def handle_sandbox_command(self, args: list[str]) -> None:
         """Handle /sandbox [status] command."""

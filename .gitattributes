@@ -1,0 +1,156 @@
+# ====================== 全局基础规则 ======================
+# 自动识别文本文件，仓库统一存储LF；检出时按系统自动适配换行
+* text=auto eol=lf
+
+# ====================== Shell/脚本类（强制LF，Linux禁止CRLF） ======================
+*.sh    text eol=lf
+*.bash  text eol=lf
+*.zsh   text eol=lf
+*.csh   text eol=lf
+*.ksh   text eol=lf
+*.cmd   text eol=crlf  # Windows批处理，强制CRLF
+*.bat   text eol=crlf
+*.ps1   text eol=crlf  # PowerShell脚本
+
+# ====================== 后端源码 ======================
+# C/C++
+*.c     text
+*.h     text
+*.cpp   text
+*.hpp   text
+*.cc    text
+*.cxx   text
+*.hh    text
+*.ino   text
+
+# Java / Kotlin / Scala
+*.java  text
+*.kt    text
+*.kts   text
+*.scala text
+
+# Go
+*.go    text
+
+# Python
+*.py    text
+*.pyc   binary  # 编译缓存二进制，禁止转换
+*.pyw   text
+
+# PHP
+*.php   text
+
+# Rust
+*.rs    text
+
+# Ruby
+*.rb    text
+*.erb   text
+
+# .NET C#
+*.cs    text
+*.cshtml text
+*.vb    text
+
+# ====================== 前端/网页 ======================
+*.js    text
+*.jsx   text
+*.ts    text
+*.tsx   text
+*.html  text
+*.htm   text
+*.css   text
+*.scss  text
+*.sass  text
+*.less  text
+*.vue   text
+*.svelte text
+*.json  text
+*.xml   text
+*.svg   text  # svg是文本，不要标binary
+
+# ====================== 配置文件 ======================
+*.yaml  text
+*.yml   text
+*.toml  text
+*.ini   text
+*.conf  text
+*.config text
+*.env   text
+*.properties text
+*.gradle text
+*.gradle.kts text
+*.pom   text
+*.dockerfile text eol=lf
+Makefile text eol=lf
+
+# ====================== 文档/笔记 ======================
+*.md    text
+*.markdown text
+*.txt   text
+*.log   text
+*.csv   text
+*.sql   text
+
+# ====================== 版本/工程文件 ======================
+.gitignore text
+.gitattributes text
+*.md5   text
+*.sha256 text
+
+# ====================== 二进制文件（绝对禁止换行转换） ======================
+# 图片
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.bmp   binary
+*.tiff  binary
+*.webp  binary
+*.ico   binary
+
+# 音视频
+*.mp4   binary
+*.mp3   binary
+*.wav   binary
+*.flv   binary
+*.avi   binary
+
+# 压缩包/镜像
+*.zip   binary
+*.rar   binary
+*.7z    binary
+*.tar   binary
+*.gz    binary
+*.bz2   binary
+*.iso   binary
+*.img   binary
+
+# Windows可执行/库
+*.exe   binary
+*.dll   binary
+*.lib   binary
+*.obj   binary
+*.pdb   binary
+*.msi   binary
+
+# Mac程序
+*.dmg   binary
+*.app   binary
+
+# 固件/字体
+*.bin   binary
+*.hex   binary
+*.ttf   binary
+*.otf   binary
+*.woff  binary
+*.woff2 binary
+
+# Office（二进制格式）
+*.doc   binary
+*.docx  text  # docx是xml打包文本
+*.xls   binary
+*.xlsx  text
+*.ppt   binary
+*.pptx  text
+*.pdf   binary
