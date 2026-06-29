@@ -181,16 +181,40 @@ class AgentBridge:
                     raw_messages.append(message)
 
                 if isinstance(message, AIMessage):
-                    # 收集文本输出
-                    if message.content:
-                        if isinstance(message.content, str):
-                            output_parts.append(message.content)
-                        elif isinstance(message.content, list):
-                            for block in message.content:
-                                if isinstance(block, dict) and block.get("type") == "text":
+                    # --- 提取 reasoning/thinking 内容归入轨迹 ---
+
+                    # Strategy 1: additional_kwargs["reasoning_content"]
+                    #   (DeepSeek, Qwen 等模型)
+                    reasoning = (
+                        message.additional_kwargs.get("reasoning_content", "")
+                        if hasattr(message, "additional_kwargs")
+                        else ""
+                    )
+                    if reasoning:
+                        tool_trace.append({
+                            "type": "thinking",
+                            "content": reasoning[:5000],
+                        })
+
+                    # Strategy 2: content 为 list 时过滤 thinking blocks
+                    #   (Anthropic Claude 等模型)
+                    if isinstance(message.content, list):
+                        for block in message.content:
+                            if isinstance(block, dict):
+                                btype = block.get("type", "")
+                                if btype == "thinking":
+                                    tool_trace.append({
+                                        "type": "thinking",
+                                        "content": block.get("thinking", "")[:5000],
+                                    })
+                                elif btype == "text":
                                     output_parts.append(block.get("text", ""))
 
-                    # 提取工具调用
+                    # --- 提取正常文本输出 ---
+                    if isinstance(message.content, str) and message.content:
+                        output_parts.append(message.content)
+
+                    # --- 提取工具调用 ---
                     for tc in message.tool_calls:
                         tool_trace.append({
                             "type": "tool_call",

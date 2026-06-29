@@ -83,6 +83,12 @@ def main() -> None:
         default=None,
         help="HTTP proxy URL (e.g., http://127.0.0.1:7897)",
     )
+    parser.add_argument(
+        "--workspace-dir",
+        type=str,
+        default=None,
+        help="Local workspace root for --no-docker mode (workspaces extracted from Docker images)",
+    )
 
     args = parser.parse_args()
 
@@ -151,6 +157,7 @@ def main() -> None:
         agent_timeout=args.timeout,
         enable_trajectory=enable_trajectory,
         use_docker=not args.no_docker,
+        local_workspace_root=args.workspace_dir,
     )
     print(f"  Docker: {'ON' if not args.no_docker else 'OFF'}")
     print(f"  LLM Judge: {'ON' if judge_bridge else 'OFF'}")

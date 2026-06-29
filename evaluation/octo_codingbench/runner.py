@@ -13,6 +13,8 @@ For each task:
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -72,6 +74,7 @@ class OctoCodingBenchRunner:
         agent_timeout: int = DEFAULT_TIMEOUT,
         enable_trajectory: bool = True,
         use_docker: bool = True,
+        local_workspace_root: Path | str | None = None,
     ) -> None:
         self._bridge = agent_bridge
         self._judge_bridge = judge_bridge
@@ -80,6 +83,10 @@ class OctoCodingBenchRunner:
         self._timeout = agent_timeout
         self._enable_trajectory = enable_trajectory
         self._trajectory_analyzer = TrajectoryAnalyzer() if enable_trajectory else None
+        self._use_docker = use_docker
+        self._local_workspace_root = (
+            Path(local_workspace_root) if local_workspace_root else None
+        )
 
     async def run_single(self, task: OctoCodingBenchTask) -> OctoCodingBenchResult:
         """Evaluate a single OctoCodingBench task.
@@ -103,8 +110,9 @@ class OctoCodingBenchRunner:
         start = time.monotonic()
 
         try:
-            # 1. Prepare Docker container (optional)
-            if task.image and self._docker:
+            # 1. Prepare workspace
+            if self._use_docker and task.image and self._docker:
+                # Docker mode: start container
                 pulled = await self._docker.pull_image(task.image)
                 if pulled:
                     container = await self._docker.start_container(
@@ -123,13 +131,32 @@ class OctoCodingBenchRunner:
                         instance_id=task.instance_id,
                         image=task.image,
                     )
+            elif not self._use_docker and task.image:
+                # No-docker mode: extract workspace from Docker image
+                local_ws = self._prepare_local_workspace(task)
+                if local_ws:
+                    logger.info(
+                        "octo.local_workspace",
+                        instance_id=task.instance_id,
+                        path=str(local_ws),
+                    )
 
             # 2. Build agent prompt and invoke
+            workspace_path = task.workspace_abs_path or "/workspace"
+            # In no-docker mode with local workspace, use the local path
+            if not self._use_docker and self._local_workspace_root:
+                local_ws = (
+                    self._local_workspace_root / task.instance_id
+                )
+                if local_ws.exists():
+                    workspace_path = str(local_ws)
+                    task.workspace_abs_path = workspace_path
+
             user_query = "\n".join(task.user_query) if task.user_query else ""
             prompt = _AGENT_PROMPT_TEMPLATE.format(
                 system_prompt=task.system_prompt or "",
                 user_query=user_query,
-                workspace_path=task.workspace_abs_path or "/workspace",
+                workspace_path=workspace_path,
             )
 
             agent_result = await self._bridge.invoke(
@@ -187,7 +214,7 @@ class OctoCodingBenchRunner:
                 result.trajectory = metrics.to_dict()
 
             # 6. Cleanup
-            if task.image and self._docker:
+            if self._use_docker and task.image and self._docker:
                 await self._docker.stop_container(task.instance_id)
 
         except Exception as e:
@@ -299,3 +326,108 @@ class OctoCodingBenchRunner:
         output_path = self._results_dir / "octo_codingbench_results.json"
         with open(output_path, "w", encoding="utf-8") as f:
             json.dump(suite.to_dict(), f, ensure_ascii=False, indent=2)
+
+    def _prepare_local_workspace(self, task: OctoCodingBenchTask) -> Path | None:
+        """Extract workspace from Docker image to local directory (no-docker mode).
+
+        Uses ``docker create`` + ``docker cp`` to copy the workspace directory
+        out of the image without starting a running container.
+
+        Args:
+            task: The task whose workspace should be prepared.
+
+        Returns:
+            Path to the local workspace directory, or None on failure.
+        """
+        if not self._local_workspace_root:
+            # Default: <results_dir>/workspaces
+            if self._results_dir:
+                self._local_workspace_root = self._results_dir / "workspaces"
+            else:
+                self._local_workspace_root = Path("octo_workspaces")
+
+        local_ws = self._local_workspace_root / task.instance_id
+
+        # Already prepared
+        if local_ws.exists() and any(local_ws.iterdir()):
+            logger.info("octo.workspace_exists", path=str(local_ws))
+            return local_ws
+
+        local_ws.mkdir(parents=True, exist_ok=True)
+
+        try:
+            # 1. Pull image
+            logger.info("octo.pull_image", image=task.image)
+            subprocess.run(
+                ["docker", "pull", task.image],
+                check=True,
+                capture_output=True,
+                timeout=300,
+            )
+
+            # 2. Create a temporary container (not started)
+            result = subprocess.run(
+                ["docker", "create", task.image],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            container_id = result.stdout.strip()
+
+            try:
+                # 3. Copy workspace out
+                ws_path = task.workspace_abs_path or "/workspace"
+                logger.info(
+                    "octo.copy_workspace",
+                    container=container_id[:12],
+                    src=ws_path,
+                    dst=str(local_ws),
+                )
+                subprocess.run(
+                    ["docker", "cp", f"{container_id}:{ws_path}", str(local_ws)],
+                    check=True,
+                    capture_output=True,
+                    timeout=120,
+                )
+
+                # docker cp creates a subdirectory named after the source dir
+                # e.g., copying /workspace/course-builder to local_ws creates
+                # local_ws/course-builder/ — move contents up if needed
+                ws_basename = Path(ws_path).name
+                nested = local_ws / ws_basename
+                if nested.exists() and nested.is_dir():
+                    for item in nested.iterdir():
+                        dest = local_ws / item.name
+                        if dest.exists():
+                            if dest.is_dir():
+                                shutil.rmtree(dest)
+                            else:
+                                dest.unlink()
+                        shutil.move(str(item), str(local_ws))
+                    nested.rmdir()
+
+            finally:
+                # 4. Remove temporary container
+                subprocess.run(
+                    ["docker", "rm", container_id],
+                    capture_output=True,
+                    timeout=30,
+                )
+
+            logger.info("octo.workspace_prepared", path=str(local_ws))
+            return local_ws
+
+        except subprocess.TimeoutExpired:
+            logger.error("octo.workspace_timeout", image=task.image)
+            return None
+        except subprocess.CalledProcessError as e:
+            logger.error(
+                "octo.workspace_error",
+                image=task.image,
+                stderr=e.stderr.decode() if e.stderr else str(e),
+            )
+            return None
+        except Exception as e:
+            logger.error("octo.workspace_error", error=str(e))
+            return None

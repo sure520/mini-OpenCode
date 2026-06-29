@@ -161,34 +161,13 @@ def check_unit_tests(workspace_path: str | Path) -> tuple[bool, str]:
     Returns:
         Tuple of (all_passed, test_output).
     """
-    import asyncio
+    import subprocess
 
     workspace = Path(workspace_path)
     test_dir = workspace / "evaluation" / "tests"
 
     if not test_dir.exists() or not any(test_dir.glob("test_*.py")):
         return False, "No test files found in evaluation/tests/"
-
-    # Run pytest
-    try:
-        result = asyncio.get_event_loop().run_until_complete(
-            asyncio.create_subprocess_exec(
-                "python",
-                "-m",
-                "pytest",
-                str(test_dir),
-                "-v",
-                "--tb=short",
-                cwd=str(workspace),
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-        )
-    except Exception:
-        pass
-
-    # Fallback: use subprocess for simplicity
-    import subprocess
 
     try:
         proc = subprocess.run(
@@ -279,6 +258,22 @@ def parse_score_from_agent_output(output: str) -> list[PRDMetricResult]:
                 metric=m.group(1).strip(),
                 score=max(0, min(2, int(m.group(2)))),
                 explanation="Extracted from agent output",
+            )
+        )
+
+    if results:
+        return results
+
+    # Strategy 4: Look for eval script output format
+    # e.g., "✅ T1.1: Add dish - valid data - Score: 2/2"
+    # or   "❌ T4.3: ... - Score: 0/2"
+    eval_pattern = r'[✅❌]\s*(T\d+\.\d+)[:\s]+.*?Score:\s*([012])\s*/\s*2'
+    for m in re.finditer(eval_pattern, output):
+        results.append(
+            PRDMetricResult(
+                metric=m.group(1).strip(),
+                score=max(0, min(2, int(m.group(2)))),
+                explanation="Extracted from eval script output",
             )
         )
 

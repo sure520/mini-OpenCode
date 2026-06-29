@@ -162,15 +162,48 @@ class PRDBenchRunner:
             report_path = ws_path / "reports" / "round1.jsonl"
             metric_results = parse_score_report(report_path)
 
-            # Fallback 1: Parse from agent eval output if no report file
-            if not metric_results and eval_result.output:
-                logger.info(
-                    "prdbench.fallback_parse_output",
-                    task_id=task.task_id,
-                )
-                metric_results = parse_score_from_agent_output(eval_result.output)
+            # Fallback 1: Parse from agent eval output + tool_trace
+            if not metric_results:
+                # Combine eval output with bash tool results from tool_trace
+                combined_output = eval_result.output or ""
+                for entry in eval_result.tool_trace:
+                    if entry.get("type") == "tool_result":
+                        combined_output += "\n" + entry.get("content", "")
 
-            # Fallback 2: Programmatic pytest run if still no results
+                if combined_output.strip():
+                    logger.info(
+                        "prdbench.fallback_parse_output",
+                        task_id=task.task_id,
+                    )
+                    metric_results = parse_score_from_agent_output(combined_output)
+
+            # Fallback 2: Also check if agent ran run_evaluation.py
+            if not metric_results:
+                eval_script_path = ws_path / "evaluation" / "tests" / "run_evaluation.py"
+                if eval_script_path.exists():
+                    logger.info(
+                        "prdbench.fallback_run_eval_script",
+                        task_id=task.task_id,
+                    )
+                    import subprocess as _subprocess
+                    try:
+                        proc = _subprocess.run(
+                            ["python", str(eval_script_path)],
+                            cwd=str(ws_path),
+                            capture_output=True,
+                            text=True,
+                            timeout=120,
+                        )
+                        script_output = proc.stdout + proc.stderr
+                        metric_results = parse_score_from_agent_output(script_output)
+                    except Exception as e:
+                        logger.warning(
+                            "prdbench.eval_script_error",
+                            task_id=task.task_id,
+                            error=str(e),
+                        )
+
+            # Fallback 3: Programmatic pytest run if still no results
             if not metric_results:
                 logger.info(
                     "prdbench.fallback_programmatic_eval",
