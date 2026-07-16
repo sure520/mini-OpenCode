@@ -1,4 +1,4 @@
-﻿from .coding_agent import create_coding_agent
+from .coding_agent import create_coding_agent
 from .middleware import MemoryMiddleware
 from .state import CodingAgentState, MultiAgentState
 from .subagents import (
