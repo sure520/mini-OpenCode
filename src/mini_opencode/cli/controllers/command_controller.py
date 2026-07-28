@@ -75,7 +75,7 @@ class CommandController:
         elif cmd == "/new":
             self.app.run_worker(self.handle_new_command())
         elif cmd == "/resume":
-            self.handle_resume_command(args)
+            self.app.run_worker(self.handle_resume_command(args))
         elif cmd == "/exit" or cmd == "/quit":
             self.app.run_worker(self.action_quit())
         elif cmd == "/export":
@@ -119,14 +119,9 @@ class CommandController:
         if hasattr(self.app, "focus_input"):
             self.app.focus_input()
 
-    def handle_resume_command(self, args: list[str]) -> None:
-        """List sessions or resume a specific session.
-
-        Reads thread entries from the SqliteSaver checkpointer (not the
-        legacy HistoryManager JSON files).
-        """
+    async def handle_resume_command(self, args: list[str]) -> None:
         reader = SessionHistoryReader(self.agent_controller.session_manager.checkpointer)
-        entries = reader.list_threads()
+        entries = await reader.alist_threads()
         conv = self._conv()
 
         if not args:
@@ -159,7 +154,7 @@ class CommandController:
         try:
             await self.agent_controller.save_current_history()
             reader = SessionHistoryReader(self.agent_controller.session_manager.checkpointer)
-            messages = reader.get_messages(session_id)
+            messages = await reader.aget_messages(session_id)
             if not messages:
                 conv.add_shell_result(f"Session {session_id} has no messages.")
                 return

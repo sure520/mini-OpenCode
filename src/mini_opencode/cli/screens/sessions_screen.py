@@ -85,14 +85,14 @@ class SessionsScreen(ModalScreen[str | None]):
         self._reader = SessionHistoryReader(checkpointer)
         table = self.query_one("#sessions-table", DataTable)
         table.add_columns("Thread", "Created", "Preview")
-        self._reload()
+        self.run_worker(self._areload())
 
-    def _reload(self) -> None:
+    async def _areload(self) -> None:
         if self._reader is None:
             return
         table = self.query_one("#sessions-table", DataTable)
         table.clear()
-        self._entries = self._reader.list_threads()
+        self._entries = await self._reader.alist_threads()
         if not self._entries:
             self._show_empty(
                 "No saved sessions yet.\n"
@@ -143,16 +143,16 @@ class SessionsScreen(ModalScreen[str | None]):
         if thread_id:
             self.dismiss(thread_id)
 
-    def action_delete_thread(self) -> None:
+    async def action_delete_thread(self) -> None:
         if self._reader is None:
             return
         thread_id = self._selected_thread_id()
         if not thread_id:
             return
-        ok = self._reader.delete_thread(thread_id)
+        ok = await self._reader.adelete_thread(thread_id)
         if ok:
             self._set_status(f"Deleted {thread_id}.")
-            self._reload()
+            self.run_worker(self._areload())
         else:
             self._set_status(
                 f"Could not delete {thread_id} "

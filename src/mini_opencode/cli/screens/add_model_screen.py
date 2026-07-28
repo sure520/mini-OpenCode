@@ -119,6 +119,12 @@ class AddModelScreen(ModalScreen[dict[str, Any] | None]):
             yield Label("Max Tokens (optional)", classes="field-label")
             yield Input(placeholder="8192", id="input-max-tokens")
 
+            yield Label(
+                "Context Window (optional, e.g. 200000 / 1000000)",
+                classes="field-label",
+            )
+            yield Input(placeholder="auto-detect", id="input-context-window")
+
             yield Static("", id="add-model-error")
 
             with Horizontal(id="add-model-buttons"):
@@ -170,6 +176,7 @@ class AddModelScreen(ModalScreen[dict[str, Any] | None]):
         api_key = val("#input-api-key")
         temperature_raw = val("#input-temperature")
         max_tokens_raw = val("#input-max-tokens")
+        context_window_raw = val("#input-context-window")
         type_value = self.query_one("#select-type", Select).value
 
         errors: list[str] = []
@@ -207,6 +214,13 @@ class AddModelScreen(ModalScreen[dict[str, Any] | None]):
                 profile["max_tokens"] = int(max_tokens_raw)
             except ValueError:
                 self._set_error(f"Invalid max_tokens: {max_tokens_raw!r}")
+                return None
+
+        if context_window_raw:
+            try:
+                profile["context_window"] = int(context_window_raw)
+            except ValueError:
+                self._set_error(f"Invalid context_window: {context_window_raw!r}")
                 return None
 
         return profile

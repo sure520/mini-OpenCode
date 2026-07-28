@@ -262,10 +262,11 @@ class ConsoleApp(App[Any]):
         if checkpointer is None:
             return
         reader = SessionHistoryReader(checkpointer)
-        messages = reader.get_messages(thread_id)
+        messages = await reader.aget_messages(thread_id)
         if not messages:
             return
 
+        await self.agent_controller.save_current_history()
         await self.agent_controller.load_session(thread_id, messages)
 
     async def action_show_help_panel(self) -> None:

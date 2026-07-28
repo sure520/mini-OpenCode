@@ -243,7 +243,7 @@ class ToadPrompt(Vertical):
             cmd = menu.selected_command
             if cmd:
                 self._text_area.text = cmd + " "
-                self._text_area.cursor_end()
+                self._text_area.move_cursor(self._text_area.document.end)
             menu.hide()
             self._text_area.slash_menu_active = False
         elif event.action == "up":
@@ -264,7 +264,7 @@ class ToadPrompt(Vertical):
                 cmd = menu.selected_command
                 if cmd:
                     self._text_area.text = cmd + " "
-                    self._text_area.cursor_end()
+                    self._text_area.move_cursor(self._text_area.document.end)
                 menu.hide()
                 self._text_area.slash_menu_active = False
             except Exception:

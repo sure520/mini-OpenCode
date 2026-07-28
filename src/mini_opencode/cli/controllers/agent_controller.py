@@ -24,6 +24,7 @@ from textual.app import App
 
 from mini_opencode import project
 from mini_opencode.agents import create_coding_agent
+from mini_opencode.agents.intent import RequestIntentRouter, RouteDecision
 from mini_opencode.agents.middleware.message_validation import fix_incomplete_tool_calls
 from mini_opencode.agents.middleware.tool_error_enhancer import enhance_tool_error
 from mini_opencode.agents.subagents_workflow import SubagentsWorkflowRunner
@@ -106,6 +107,10 @@ class AgentController:
 
         self._current_user_message: HumanMessage | None = None
         self._current_ai_message: AIMessage | None = None
+
+        # Intent routing (Phase 1.3): pick a profile / flag planning per turn.
+        self._intent_router = RequestIntentRouter()
+        self._last_route: RouteDecision | None = None
 
         # Multi-modal processor
         self._multimodal_processor = get_multimodal_processor()
@@ -357,6 +362,10 @@ class AgentController:
         content_preview = str(user_message.content)[:200] if user_message.content else "(empty)"
         self._log.info("user_input_received", mode=self._mode, content_preview=content_preview)
 
+        # Intent routing: classify the request to a profile and planning flag.
+        # Observability + downstream signal; gated by config (default on).
+        self._route_request(user_message)
+
         try:
             await asyncio.sleep(0)
             self.is_generating = True
@@ -381,17 +390,73 @@ class AgentController:
                 self._log.error("agent_error", error=str(e), traceback=traceback.format_exc())
         finally:
             self.is_generating = False
-            # Update status bar with latest token info
             self._update_status_bar()
-            if not self._cancelled:
-                await self.save_current_history()
-            # Graceful shutdown: if a signal requested exit, trigger it now
+            await self.save_current_history()
             if getattr(self.app, '_shutdown_requested', False):
-                self.app.run_worker(self.app._graceful_exit())
+                await self.app._graceful_exit()
+                return
             conv = self._conv()
             await conv.finalize_agent_response()
             conv.focus_prompt()
             self._log.info("agent_turn_completed", cancelled=self._cancelled)
+
+    def _route_request(self, user_message: HumanMessage) -> RouteDecision | None:
+        """Classify the incoming request to a profile + planning flag.
+
+        Rule-based, zero-cost, and non-mutating: the decision is logged and
+        stored on ``self._last_route`` as an observability + downstream signal
+        (planning / subagent selection). Gated by
+        ``agent.intent_router.enabled`` (default on). Never raises.
+
+        Args:
+            user_message: The user's message for this turn.
+
+        Returns:
+            The :class:`RouteDecision`, or ``None`` when routing is disabled
+            or the request carries no text.
+        """
+        enabled = get_config_section(["agent", "intent_router", "enabled"])
+        if enabled is False:
+            return None
+        try:
+            text = self._extract_text(user_message)
+            if not text:
+                return None
+            decision = self._intent_router.route(text)
+            self._last_route = decision
+            self._log.info(
+                "intent_routed",
+                profile=decision.profile_name,
+                need_planning=decision.need_planning,
+                source=decision.source,
+                matched=list(decision.matched_keywords),
+            )
+            return decision
+        except Exception as exc:  # pragma: no cover - routing must never break a turn
+            self._log.warning("intent_routing_failed", error=str(exc))
+            return None
+
+    @staticmethod
+    def _extract_text(user_message: HumanMessage) -> str:
+        """Extract plain text from a (possibly multimodal) message.
+
+        Args:
+            user_message: The user's message.
+
+        Returns:
+            The concatenated text content (empty string if none).
+        """
+        content = user_message.content
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            parts = [
+                block.get("text", "")
+                for block in content
+                if isinstance(block, dict) and block.get("type") == "text"
+            ]
+            return " ".join(p for p in parts if p)
+        return ""
 
     async def _handle_single_agent_input(self, user_message: HumanMessage) -> None:
         """Handle input in single-agent mode (existing astream logic).
@@ -586,7 +651,7 @@ class AgentController:
         final_state: dict[str, Any] | None = None
         stream_config = {
             **self._session.session.config,
-            "recursion_limit": 75,
+            "recursion_limit": 200,
         }
 
         current_stream: AsyncIterator[tuple[str, Any]] | None = None

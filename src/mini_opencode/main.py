@@ -2,12 +2,40 @@
 Main entry point for the mini-OpenCode application.
 """
 
-# 必须最先导入logging_config，抑制第三方库的HTTP日志输出
-# 这些日志会破坏TUI界面的渲染
-from .logging_config import configure_project_log_dir, get_logger  # noqa: F401, I001
+import os
+import sys
+import warnings
+
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "true")
+
+
+def _patch_qdrant_del() -> None:
+    """Monkey-patch QdrantClient.__del__ to survive Python shutdown."""
+    try:
+        from qdrant_client import QdrantClient
+        _orig_del = QdrantClient.__del__  # type: ignore[attr-defined]
+        def _safe_del(self: object) -> None:
+            try:
+                _orig_del(self)
+            except Exception:
+                pass
+        QdrantClient.__del__ = _safe_del  # type: ignore[attr-defined]
+    except Exception:
+        pass
+
+_patch_qdrant_del()
+
+from .logging_config import configure_project_log_dir, get_logger  # noqa: F401, I001, isort: skip
+
+# langchain_core registers default-show filters for its own warning types;
+# override them before any langgraph import that emits those warnings.
+try:
+    from langchain_core._api.deprecation import LangChainPendingDeprecationWarning
+    warnings.filterwarnings("ignore", category=LangChainPendingDeprecationWarning)
+except ImportError:
+    pass
 
 import argparse
-import sys
 from importlib.metadata import version
 from pathlib import Path
 

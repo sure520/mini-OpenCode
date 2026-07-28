@@ -12,6 +12,24 @@ __lock = threading.Lock()
 
 load_dotenv()
 
+# Package root directory (two levels up from this file)
+_PACKAGE_ROOT = Path(__file__).resolve().parents[3]
+
+
+def resolve_config_path(config_path: str | Path) -> Path:
+    """Resolve config path, falling back to package root when not found in CWD."""
+    path = Path(config_path)
+    if path.is_absolute() and path.exists():
+        return path
+    # Try CWD-relative first, then package-relative
+    cwd_path = Path.cwd() / path
+    if cwd_path.exists():
+        return cwd_path
+    pkg_path = _PACKAGE_ROOT / path
+    if pkg_path.exists():
+        return pkg_path
+    return cwd_path
+
 
 def load_config(config_path: str | Path | None = None) -> dict[str, Any]:
     """
@@ -41,7 +59,7 @@ def load_config(config_path: str | Path | None = None) -> dict[str, Any]:
         if config_path is None:
             config_path = os.getenv("MINI_OPENCODE_CONFIG", "config.yaml")
 
-        path = Path(config_path)
+        path = resolve_config_path(config_path)
 
         if not path.exists():
             raise FileNotFoundError(

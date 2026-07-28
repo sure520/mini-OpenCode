@@ -19,7 +19,7 @@ from typing import Any
 
 import yaml
 
-from mini_opencode.config.config import reset_config_cache
+from mini_opencode.config.config import reset_config_cache, resolve_config_path
 
 # Fields we copy onto ``models.chat_model`` when activating a profile.
 # Keep this in sync with ``init_chat_model`` in ``models/chat_model.py``.
@@ -31,6 +31,7 @@ _CHAT_MODEL_FIELDS = (
     "temperature",
     "top_p",
     "max_tokens",
+    "context_window",
     "timeout",
     "max_retries",
 )
@@ -38,7 +39,9 @@ _CHAT_MODEL_FIELDS = (
 
 def get_config_path() -> Path:
     """Return the absolute path of the active config.yaml."""
-    return Path(os.getenv("MINI_OPENCODE_CONFIG", "config.yaml")).resolve()
+    return resolve_config_path(
+        os.getenv("MINI_OPENCODE_CONFIG", "config.yaml")
+    )
 
 
 def load_raw_config() -> dict[str, Any]:
