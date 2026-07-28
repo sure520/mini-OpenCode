@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from datetime import datetime
 from typing import Any
 
@@ -182,7 +181,7 @@ class Mem0Provider(MemoryProvider):
         return []
 
     async def shutdown(self) -> None:
-        """No explicit shutdown needed for Mem0."""
+        """Release Mem0 reference so QdrantClient safe-del is triggered."""
         self._mem0 = None
 
     # -- Private helpers -----------------------------------------------------

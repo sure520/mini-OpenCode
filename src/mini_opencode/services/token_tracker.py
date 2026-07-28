@@ -13,6 +13,9 @@ from typing import Any
 import structlog
 
 from mini_opencode.config import get_config_section
+from mini_opencode.services.context_window.window_resolver import (
+    resolve_context_window_optional,
+)
 
 logger = structlog.get_logger()
 
@@ -25,17 +28,6 @@ _DEFAULT_PRICES: dict[str, dict[str, float]] = {
     "openai/kimi-vl": {"input_per_1k": 0.00060, "output_per_1k": 0.00240},
     "openai/qwen-vl-max": {"input_per_1k": 0.00080, "output_per_1k": 0.00200},
     "openai/qwen3.5-plus": {"input_per_1k": 0.00040, "output_per_1k": 0.00120},
-}
-
-# Default context window sizes per model
-_DEFAULT_CONTEXT_WINDOWS: dict[str, int] = {
-    "deepseek-chat": 65536,
-    "deepseek/deepseek-chat": 65536,
-    "deepseek-reasoner": 65536,
-    "openai/kimi-k2.5": 131072,
-    "openai/kimi-vl": 131072,
-    "openai/qwen-vl-max": 32768,
-    "openai/qwen3.5-plus": 131072,
 }
 
 
@@ -70,7 +62,6 @@ class TokenTracker:
         self._last_model: str = ""
         self._warned: bool = False
         self._prices = dict(_DEFAULT_PRICES)
-        self._context_windows = dict(_DEFAULT_CONTEXT_WINDOWS)
         self._load_config_overrides()
 
     def _load_config_overrides(self) -> None:
@@ -161,7 +152,7 @@ class TokenTracker:
             model_name: Model to check. Defaults to last used model.
         """
         name = model_name or self._last_model
-        window = self._context_windows.get(name)
+        window = resolve_context_window_optional(name)
         if not window or window <= 0:
             return None
         return self._session_usage.total_tokens / window

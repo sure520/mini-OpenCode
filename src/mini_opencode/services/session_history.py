@@ -47,9 +47,27 @@ class SessionHistoryReader:
                 break
         return list(seen.values())
 
+    async def alist_threads(self, limit: int = 50) -> list[SessionEntry]:
+        seen: dict[str, SessionEntry] = {}
+        try:
+            iterator = await self._aiterate_checkpoints()
+        except Exception:
+            return []
+
+        for tup in iterator:
+            thread_id = self._extract_thread_id(tup)
+            if not thread_id or thread_id in seen:
+                continue
+            seen[thread_id] = SessionEntry(
+                thread_id=thread_id,
+                created_at=self._extract_created_at(tup),
+                preview=self._extract_preview(tup),
+            )
+            if len(seen) >= limit:
+                break
+        return list(seen.values())
+
     def delete_thread(self, thread_id: SessionId) -> bool:
-        """Best-effort thread deletion."""
-        # Modern checkpointers expose `delete_thread`; older ones don't.
         deleter = getattr(self._checkpointer, "delete_thread", None)
         if callable(deleter):
             try:
@@ -57,9 +75,19 @@ class SessionHistoryReader:
                 return True
             except Exception:
                 return False
+        return self._fallback_delete(thread_id)
 
-        # MemorySaver stores per-thread state in `.storage`. Drop the entry
-        # so the SessionsScreen reflects the deletion immediately.
+    async def adelete_thread(self, thread_id: SessionId) -> bool:
+        adeleter = getattr(self._checkpointer, "adelete_thread", None)
+        if callable(adeleter):
+            try:
+                await adeleter(thread_id)
+                return True
+            except Exception:
+                return False
+        return self._fallback_delete(thread_id)
+
+    def _fallback_delete(self, thread_id: SessionId) -> bool:
         storage = getattr(self._checkpointer, "storage", None)
         if isinstance(storage, dict):
             removed = False
@@ -74,16 +102,27 @@ class SessionHistoryReader:
         return False
 
     def get_messages(self, thread_id: SessionId) -> list[BaseMessage]:
-        """Replay the persisted messages for a thread."""
         try:
             tup = self._checkpointer.get_tuple(
                 {"configurable": {"thread_id": thread_id}}
             )
         except Exception:
             return []
+        return self._extract_messages_from_tuple(tup)
+
+    async def aget_messages(self, thread_id: SessionId) -> list[BaseMessage]:
+        aget = getattr(self._checkpointer, "aget_tuple", None)
+        if not callable(aget):
+            return self.get_messages(thread_id)
+        try:
+            tup = await aget({"configurable": {"thread_id": thread_id}})
+        except Exception:
+            return []
+        return self._extract_messages_from_tuple(tup)
+
+    def _extract_messages_from_tuple(self, tup: Any) -> list[BaseMessage]:
         if not tup:
             return []
-
         checkpoint = self._checkpoint_dict(tup)
         if not checkpoint:
             return []
@@ -106,6 +145,15 @@ class SessionHistoryReader:
                 return list(list_fn())
             except Exception:
                 return []
+        except Exception:
+            return []
+
+    async def _aiterate_checkpoints(self) -> Iterable[Any]:
+        alist_fn = getattr(self._checkpointer, "alist", None)
+        if not callable(alist_fn):
+            return self._iterate_checkpoints()
+        try:
+            return [cp async for cp in alist_fn(None)]
         except Exception:
             return []
 
