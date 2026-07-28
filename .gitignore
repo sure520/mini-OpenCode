@@ -31,9 +31,6 @@ config.yaml
 # Logs
 logs/*
 
-# tests
-tests/
-
 .pytest_cache/
 .ruff_cache/
 .mypy_cache/
@@ -75,6 +72,8 @@ ai_reference/
 .claude/secrets.json
 # 系统自动生成临时会话文件
 .claude/*.tmp
+
+node_modules/
 
 *.json
 *.jsonl

@@ -112,3 +112,63 @@ def _scroll_to_end(self) -> None:
 1. **覆盖 Textual reactive watcher 必须调用 super()**：`Widget.watch_scroll_y()` 内部做三个关键操作（更新 scrollbar.position、检查 anchor、调用 _refresh_scroll()），覆盖而不调用 super() 会导致滚动完全失效
 2. **程序化滚动与用户滚动的区分**：使用 `_programmatic_scroll` 标志防止反馈循环——当程序调用 `scroll_end()` 时，watch_scroll_y 不应更新 `_auto_scroll_during_stream` 标志
 3. **reactive watcher 方法签名必须匹配父类**：`watch_scroll_y(self, old_value, new_value)` 而非 `watch_scroll_y(self, new_value)`
+
+---
+
+## 2026-07-17 生产级 Agent Harness 重构：四支柱 + 评测闭环（简历/面试素材）
+
+将 mini-OpenCode 从"玩具级 Agent"升级为"生产级 Coding Agent Harness"，围绕**意图识别、上下文管理、智能检索、执行规划**四支柱，每支柱产出「可跑代码 + 量化消融指标 + 可讨论技术点」。所有指标由 `evaluation/scripts/eval_*.py` 离线复现（planning 需实盘模型）。
+
+### 一句话简历条目（含真实数字）
+
+- **意图安全**：工具意图三级权限（safe/sensitive/dangerous）+ 分类拦截中间件 + HITL 确认；在 30 条工具调用 + 20 条路由样本上，危险操作召回 **100%**、安全工具误拦率（FPR）**0%**、请求路由准确率 **100%**。
+- **上下文管理**：五阶段压缩管道（去重→截断→归档→摘要→注入）+ 主动 Token 预算 + 防抖/冷却状态机 + 子 Agent 上下文隔离；在 4 组 3.8万–9.6万 token 长对话上，压缩节省 **92.9%**、窗口溢出预防率 **100%**、长任务 token 成本降幅 **92.9%**。
+- **智能检索（不止 RAG）**：BM25 + 稠密代理经 RRF 融合 + Rerank + 可选 HyDE 查询改写；在含拼写/词形噪声的 30 条查询上，Recall@5 从 BM25-only 的 **0.594** 提升到 hybrid+rerank 的 **1.000**，相对提升 **+68.4%**。
+- **执行规划**：独立 PlanManager（结构化 Plan/Step、依赖阻塞、JSON 持久化）+ Reflexion 反思闭环（失败经验沉淀长期记忆）+ 子 Agent 边界（工具白名单/深度上限/并发上限=1，对标 Claude Code）；提供 Reflexion ON/OFF A/B 消融脚本（复用 `ABComparator`，门槛 pass_rate +≥8pp 或 tool_calls -≥10%）。
+- **工程化**：自建 evaluation harness（SWE-bench/PRDBench/OctoCodingBench 适配器 + Rule/LLM/Hybrid judge + AgentBridge + 报告生成）+ 四支柱消融脚本 + LangSmith trace，一行 config 开关跑消融。
+
+### 复现命令
+
+```powershell
+.venv\Scripts\activate.ps1
+python -m evaluation.scripts.eval_intent      # 意图：危险召回/FPR/路由准确率
+python -m evaluation.scripts.eval_retrieval   # 检索：4 变体 Recall@5 / MRR / nDCG@10
+python -m evaluation.scripts.eval_context     # 上下文：压缩节省率/溢出预防率/成本降幅
+python -m evaluation.scripts.eval_planning    # 规划：Reflexion ON vs OFF（需实盘模型）
+```
+
+结果落盘 `evaluation_results/pillars/{intent,retrieval,context,planning}_<时间戳>.json`。
+
+### 一行开关跑消融（config.yaml）
+
+| 支柱 | 开关 | 默认 |
+|------|------|------|
+| 意图 | `agent.permission_mode` (auto_approve_safe/ask_sensitive/deny_dangerous) | ask_sensitive |
+| 意图 | `agent.intent_router.enabled` / `.llm_fallback` | true / false |
+| 规划 | `agent.reflection_enabled` | true |
+| 上下文 | `agent.subagents.isolate_context` | true |
+| 检索 | `memory.retrieval.{hybrid,rerank,query_transform,rrf_k,top_k}` | hybrid+rerank on |
+| 子 Agent | `workflow.max_concurrent_subagents` | 1 |
+
+### 面试深水区讲法
+
+1. **Agent Loop / 模板与运行时分离**：`AgentProfile`（静态模板：角色/工具集/权限/上下文策略）与 `AgentSession`（运行时：记忆/管道/治理器）解耦，同一 profile 可派生多个隔离会话，支持角色热切换。
+2. **意图与权限**：工具选错/误删靠意图分类 + 三级权限 + HITL 兜底；CRITICAL 模式（`rm -rf /`、`mkfs`、`dd if=`）永远硬拦不询问；Prompt 注入防御靠权限隔离而非"提醒模型别听坏话"。
+3. **Context Engineering 四板斧**：去重/截断/摘要=Compress，归档=Write，检索注入=Select，子 Agent=Isolate；压缩不是"到线抢救"而是持续管道 + 状态机保护（连续两次低效压缩跳过、失败 600s 冷却）避免压缩抖动烧 token。
+4. **不止 RAG**：混合检索（BM25 补语义漏召）+ RRF（无需归一化融合多路）+ Rerank（精排）+ HyDE（查询侧改写）；对噪声/词形变体查询鲁棒性显著优于纯 BM25。
+5. **Planning 取舍**：Plan-and-Execute 把规划提升为一等公民（依赖阻塞 + 持久化）；Reflexion 把失败转经验沉淀长期记忆形成自愈飞轮，用消融证明贡献。
+6. **多 Agent 边界**：不无脑上多 Agent（通信/调试/token 代价）；子 Agent 工具白名单 + 深度上限 + 并发上限=1，对标 Claude Code 单并发。
+7. **可度量**：四支柱各自消融脚本 + 门槛校验 + LangSmith trace，把"我做了 X"变成"X 相对基线提升了 Y%"。
+
+### 实现映射（代码锚点）
+
+- 意图：`agents/intent/tool_intent.py`、`agents/intent/request_router.py`、`agents/middleware/tool_guard.py`
+- 上下文：`services/context_pipeline/`（base/pipeline/budget/stages）、`agents/subagents/isolation.py`
+- 检索：`services/retrieval/`（fusion/bm25/reranker/query_transform/hybrid）、`tools/fs/code_search.py`
+- 规划：`agents/planning/`（plan/plan_manager/reflection/tools）、`agents/middleware/reflection_middleware.py`、`agents/subagents/boundary.py`
+- 评测：`evaluation/datasets/pillars/`、`evaluation/scripts/eval_{intent,retrieval,planning,context}.py`
+
+### 归因说明
+
+- `eval_planning` 依赖实盘模型（API key/gateway），无凭证时脚本优雅降级写 `skipped_no_model`；数据集与 A/B 链路已就绪，配置模型后即可复现。
+- 检索评测的"稠密代理"为离线字符 trigram 余弦（零依赖、可复现），生产可注入真实向量库/cross-encoder；此处指标证明的是"融合 + 精排对噪声查询的召回增益"这一机制，而非特定嵌入模型效果。

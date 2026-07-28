@@ -135,22 +135,6 @@ python -m mini_opencode /absolute/path/to/target/project
 - `/resume` - 恢复上次会话
 - `/exit` - 退出应用
 
-### Web 模式（浏览器）
-启动 FastAPI 后端和 Next.js 前端：
-```bash
-# 终端 1：启动 API 服务器
-make api
-
-# 终端 2：启动 Web 前端
-make web
-```
-然后在浏览器中打开 [http://localhost:3000](http://localhost:3000)。
-
-Web 前端提供：
-- **CopilotKit 聊天**：AI 对话侧边栏，支持实时流式输出
-- **Monaco 编辑器**：VS Code 级别的代码编辑体验，支持文件标签页
-- **xterm.js 终端**：通过 WebSocket 实现实时命令执行
-- **工作流面板**：多智能体任务的 DAG 可视化进度
 
 ### 开发模式 (LangGraph Studio)
 启动 LangGraph 开发服务器以可视化并与智能体交互：

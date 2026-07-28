@@ -10,6 +10,11 @@ models:
     timeout: 60                                # 请求超时(秒)
 
   # 模型池配置 - 按能力分类
+  #
+  # context_window vs max_tokens:
+  #   - context_window: 模型的输入上下文窗口上限(tokens),用于触发上下文压缩与用量警告。
+  #     可按模型自定义(如 200000 / 400000 / 1000000)。留空则自动探测(litellm)或用内置默认值。
+  #   - max_tokens: 单次响应的输出上限(tokens),与 context_window 是两个独立概念。
   model_pool:
     # 文本专用模型 (不支持图片)
     text_models:
@@ -22,6 +27,7 @@ models:
         priority: 1
         temperature: 0
         max_tokens: 8192
+        context_window: 131072                   # 输入上下文窗口(可选,自定义示例)
 
       - name: "doubao-seed"
         model: "openai/doubao-seed-1-8-251228"
@@ -99,6 +105,7 @@ models:
     temperature: 0
     top_p: 1.0
     max_tokens: 8192
+    context_window: 131072                       # 输入上下文窗口(可选);留空则自动探测
     timeout: 60
     max_retries: 3
 
@@ -111,10 +118,27 @@ models:
     temperature: 0.3
     max_tokens: 8192
 
+# Agent 行为治理
+agent:
+  # 工具权限守卫模式: auto_approve_safe | ask_sensitive | deny_dangerous
+  permission_mode: ask_sensitive
+  reflection_enabled: true   # 任务完成后 Reflexion 反思写入长期记忆 (消融开关)
+  intent_router:
+    enabled: true            # 将请求路由到对应 profile (coding/debugger/tester/manager)
+    llm_fallback: false      # 仅当关键词规则无法判定时才调用 LLM 兜底
+  subagents:
+    isolate_context: true    # 子 agent 使用独立上下文，结果做边界化处理
+
 memory:
   enabled: true
   user_id: default_user
   search_limit: 5
+  retrieval:
+    hybrid: true             # BM25 + 向量召回经 RRF 融合
+    rrf_k: 60
+    rerank: true             # 对融合后候选做二阶段重排
+    query_transform: false   # 关键词/HyDE 查询改写(默认关)
+    top_k: 5
   # Tiered memory system configuration
   tiered:
     enabled: true               # Use TieredMemoryManager instead of flat MemoryService
@@ -185,4 +209,8 @@ workflow:
   enabled: false              # Set to true to enable workflow mode
   default_mode: "single"     # "single" | "workflow" — startup default agent mode
   max_fix_iterations: 3      # Maximum fix iterations in Plan-Code-Test-Fix loop
+  max_concurrent_subagents: 1  # Boundary: cap concurrent subagents (default 1)
   timeout_seconds: 300       # Workflow execution timeout
+  tool_result_offload:        # Offload oversized tool results to disk
+    enabled: true             # Set to false to keep full results in context
+    threshold_tokens: 4000    # Results above this token count are offloaded
