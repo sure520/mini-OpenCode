@@ -11,6 +11,7 @@ from langchain.tools import BaseTool
 from langchain_mcp_adapters.client import MultiServerMCPClient
 
 from mini_opencode.config import get_config_section, load_config
+from mini_opencode.config.config import resolve_config_path
 from .governor import SecurityGovernor
 from .security_policy import ToolSecurityPolicy
 
@@ -238,7 +239,7 @@ class MCPToolManager:
             import os
             config_path = os.getenv("MINI_OPENCODE_CONFIG", "config.yaml")
 
-        self._config_path = Path(config_path)
+        self._config_path = resolve_config_path(config_path)
         self._running = True
 
         self._watch_task = asyncio.create_task(self._watch_config())
