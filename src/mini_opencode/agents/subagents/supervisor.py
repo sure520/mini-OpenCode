@@ -24,7 +24,6 @@ from mini_opencode.models import init_chat_model
 from mini_opencode.tools import question_tool
 
 from .builder import (
-    MAX_FIX_ITERATIONS,
     _load_system_prompt,
     create_dispatch_tools,
     create_subagent_tools,

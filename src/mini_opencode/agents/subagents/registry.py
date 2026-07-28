@@ -17,6 +17,7 @@ from langchain_core.tools import BaseTool, tool
 
 from mini_opencode.tools import (
     bash_tool,
+    code_search_tool,
     edit_tool,
     grep_tool,
     ls_tool,
@@ -42,6 +43,11 @@ class SubagentSpec:
         prompt_template: Name of the Jinja2 template for the system prompt.
         description: Human-readable description of the subagent's role.
         recursion_limit: Maximum graph transitions for this subagent.
+        max_depth: Maximum subagent nesting depth this agent may spawn to
+            (Phase 4.3 boundary; default 1 = leaf worker, cannot recurse).
+        allowed_tools: Explicit tool-name allowlist enforced by the builder.
+            Empty means "derive from ``tools``"; a non-empty set rejects any
+            tool not listed (defence-in-depth).
     """
 
     name: SubagentName
@@ -50,6 +56,20 @@ class SubagentSpec:
     prompt_template: str = ""
     description: str = ""
     recursion_limit: int = 50
+    max_depth: int = 1
+    allowed_tools: frozenset[str] = field(default_factory=frozenset)
+
+    def effective_allowed_tools(self) -> frozenset[str]:
+        """Return the enforced tool allowlist.
+
+        Falls back to the names of the declared ``tools`` when no explicit
+        ``allowed_tools`` set is configured, so the boundary is always defined.
+        """
+        if self.allowed_tools:
+            return self.allowed_tools
+        return frozenset(
+            getattr(t, "name", "") for t in self.tools if getattr(t, "name", "")
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -126,18 +146,21 @@ def get_subagent_specs() -> dict[SubagentName, SubagentSpec]:
             graph_name="explore_subagent",
             tools=[
                 read_tool, grep_tool, tree_tool, ls_tool,
-                bash_tool, web_search_tool, web_crawl_tool,
+                bash_tool, web_search_tool, web_crawl_tool, code_search_tool,
             ],
             prompt_template="workflow_explore",
-            description="Explore codebase, search files and code patterns, gather information (read-only, no modifications)",
-            recursion_limit=10,
+            description=(
+                "Explore codebase, search files and code patterns, gather "
+                "information (read-only, no modifications)"
+            ),
+            recursion_limit=100,
         ),
         SubagentName.CODER: SubagentSpec(
             name=SubagentName.CODER,
             graph_name="coder_subagent",
             tools=[
                 read_tool, write_tool, edit_tool,
-                grep_tool, ls_tool, bash_tool, web_search_tool,
+                grep_tool, ls_tool, bash_tool, web_search_tool, code_search_tool,
             ],
             prompt_template="workflow_coder",
             description="Generate code, create files, implement features, modify existing code",

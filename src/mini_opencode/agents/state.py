@@ -19,11 +19,13 @@ class CodingAgentState(MessagesState):
         todos: List of todo items for task tracking.
         memory_context: Context from long-term memory to enhance responses.
         user_id: Unique identifier for the user.
+        plan: Serialized structured plan (see planning.Plan.to_dict), or None.
     """
 
     todos: list[TodoItem]
     memory_context: str
     user_id: str
+    plan: dict[str, Any] | None
 
 
 class MultiAgentState(CodingAgentState):

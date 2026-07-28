@@ -47,11 +47,14 @@ class MemoryMiddleware(AgentMiddleware):
         memory_manager: MemoryManager,
         compressor: ContextCompressor | None = None,
         session_manager: SessionManager | None = None,
+        pipeline: Any | None = None,
     ) -> None:
         self.memory_manager = memory_manager
         self.compressor = compressor
         self.session_manager = session_manager
+        self.pipeline = pipeline
         self._turn_count: int = 0
+        self._last_pipeline_stats: dict[str, Any] = {}
 
     @property
     def name(self) -> str:
@@ -83,6 +86,10 @@ class MemoryMiddleware(AgentMiddleware):
         await self.memory_manager.on_turn_start(
             self._turn_count, query
         )
+
+        # Preferred path: run the staged context pipeline (Phase 2).
+        if self.pipeline is not None and messages:
+            return await self._run_pipeline(messages, query)
 
         # Check compression
         if self.compressor and messages:
@@ -190,6 +197,38 @@ class MemoryMiddleware(AgentMiddleware):
         return None
 
     # ==================== Private Helpers ====================
+
+    async def _run_pipeline(self, messages: list[Any], query: str) -> dict[str, Any] | None:
+        """Run the staged context pipeline and build the state update.
+
+        Compressed messages are only written back when the pipeline actually
+        compressed (over budget); otherwise only the memory context (if any) is
+        returned, so normal turns never rewrite the checkpoint history.
+
+        Args:
+            messages: Current conversation messages.
+            query: The latest user query.
+
+        Returns:
+            A state update dict, or ``None`` when there is nothing to change.
+        """
+        from mini_opencode.services.context_pipeline import PipelineContext
+
+        ctx = PipelineContext(messages=list(messages), query=query)
+        ctx = await self.pipeline.run(ctx)
+        self._last_pipeline_stats = ctx.stats
+        if ctx.compressed:
+            logger.info(
+                "memory_middleware.pipeline_compressed",
+                saved_pct=ctx.stats.get("total_saved_pct"),
+                saved_tokens=ctx.stats.get("total_saved_tokens"),
+            )
+        update: dict[str, Any] = {}
+        if ctx.compressed:
+            update["messages"] = ctx.messages
+        if ctx.memory_context:
+            update["memory_context"] = ctx.memory_context
+        return update or None
 
     async def _build_context(self, query: str) -> str:
         """Prefetch from all providers and wrap in context block."""

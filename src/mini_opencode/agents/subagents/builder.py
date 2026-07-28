@@ -11,21 +11,35 @@ from pathlib import Path
 from typing import Any
 
 import structlog
-from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool, tool
 from langgraph.graph import END, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
 from mini_opencode.agents.middleware.message_validation import fix_incomplete_tool_calls
+from mini_opencode.config import get_config_section
 from mini_opencode.models import init_chat_model
 from mini_opencode.platform_info import get_platform_info
 from mini_opencode.prompts.template import apply_prompt_template
 from mini_opencode.skills import load_skills
 
+from .boundary import (
+    boundary_error,
+    depth_exceeded,
+    filter_allowed_tools,
+    make_subagent_semaphore,
+)
+from .isolation import build_isolated_input, summarize_subagent_output
 from .registry import AGENT_DESCRIPTIONS, get_subagent_specs, write_plan_tool  # noqa: F401
 from .state import SubagentName
 
 logger = structlog.get_logger()
+
+
+def _isolation_enabled() -> bool:
+    """Whether subagent context isolation is on (default: True)."""
+    flag = get_config_section(["agent", "subagents", "isolate_context"])
+    return flag is not False
 
 # Subagent trace saver (lazy import to keep module load clean)
 _save_subagent_trace = None  # type: ignore[assignment]
@@ -213,9 +227,12 @@ def _build_registry_graphs(model: Any) -> dict[str, Any]:
     graphs: dict[str, Any] = {}
     for spec in specs.values():
         prompt = _load_system_prompt(spec.prompt_template)
+        # Boundary (Phase 4.3): a subagent may only wield the tools its spec
+        # permits; over-privileged tools are dropped before the graph is built.
+        allowed = filter_allowed_tools(list(spec.tools), spec.effective_allowed_tools())
         graphs[spec.name.value] = _build_subagent_graph(
             model=model,
-            tools=list(spec.tools),
+            tools=allowed,
             system_prompt=prompt,
             name=spec.graph_name,
         )
@@ -238,11 +255,15 @@ def create_subagent_tools(model: Any = None) -> list[BaseTool]:
     graphs = _build_registry_graphs(model)
     specs = get_subagent_specs()
 
+    # Boundary (Phase 4.3): cap concurrent subagent execution (default 1).
+    semaphore = make_subagent_semaphore()
+
     subagent_tools: list[BaseTool] = []
 
     for spec in specs.values():
         agent_graph = graphs[spec.name.value]
         recursion_limit = spec.recursion_limit
+        max_depth = spec.max_depth
 
         @tool(
             f"call_{spec.name.value}_agent" if spec.name != SubagentName.PLANNER else "plan_task",
@@ -253,18 +274,27 @@ def create_subagent_tools(model: Any = None) -> list[BaseTool]:
             _graph=agent_graph,
             _name=spec.name.value,
             _limit=recursion_limit,
+            _max_depth=max_depth,
         ) -> str:
             log = logger.bind(subagent=_name)
+            # Depth boundary: the supervisor runs at depth 0; a leaf worker
+            # (max_depth=1) may be spawned but must not recurse further.
+            if depth_exceeded(0, _max_depth):
+                log.warning("subagent_depth_blocked", max_depth=_max_depth)
+                return boundary_error(_name, 0, _max_depth)
             log.info(f"{_name}_invoked", query_length=len(query))
             try:
-                result = await _graph.ainvoke(
-                    {"messages": [HumanMessage(content=query)]},
-                    config={"recursion_limit": _limit},
-                )
+                async with semaphore:
+                    result = await _graph.ainvoke(
+                        build_isolated_input(query),
+                        config={"recursion_limit": _limit},
+                    )
                 _ensure_trace_saver()
                 if _save_subagent_trace:
                     _save_subagent_trace(_name, result["messages"])
                 output = str(result["messages"][-1].content)
+                if _isolation_enabled():
+                    output = summarize_subagent_output(_name, output)
                 log.info(f"{_name}_completed", output_length=len(output))
                 return output
             except Exception as e:
@@ -291,6 +321,9 @@ def create_dispatch_tools(model: Any = None) -> list[BaseTool]:
     model = model or init_chat_model()
     graphs = _build_registry_graphs(model)
     specs = get_subagent_specs()
+
+    # Boundary (Phase 4.3): cap concurrent subagent execution (default 1).
+    semaphore = make_subagent_semaphore()
 
     @tool
     async def list_agents(query: str = "") -> str:
@@ -340,14 +373,21 @@ def create_dispatch_tools(model: Any = None) -> list[BaseTool]:
         try:
             spec = specs[agent_name]
             recursion_limit = spec.recursion_limit
-            result = await agent.ainvoke(
-                {"messages": [HumanMessage(content=description)]},
-                config={"recursion_limit": recursion_limit},
-            )
+            # Depth boundary: block spawns that would exceed the spec's depth.
+            if depth_exceeded(0, spec.max_depth):
+                log.warning("subagent_depth_blocked", max_depth=spec.max_depth)
+                return boundary_error(agent_name.value, 0, spec.max_depth)
+            async with semaphore:
+                result = await agent.ainvoke(
+                    build_isolated_input(description),
+                    config={"recursion_limit": recursion_limit},
+                )
             _ensure_trace_saver()
             if _save_subagent_trace:
                 _save_subagent_trace(agent_name.value, result["messages"])
             output = str(result["messages"][-1].content)
+            if _isolation_enabled():
+                output = summarize_subagent_output(agent_name.value, output)
             log.info("subagent_completed", agent=agent_name.value)
             return output
         except Exception as e:

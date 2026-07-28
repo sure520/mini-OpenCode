@@ -1,5 +1,13 @@
-from .coding_agent import create_coding_agent
-from .middleware import MemoryMiddleware
+from .coding_agent import create_agent, create_coding_agent
+from .intent import (
+    IntentDecision,
+    RequestIntentRouter,
+    RouteDecision,
+    ToolIntentClassifier,
+)
+from .middleware import MemoryMiddleware, ToolGuardMiddleware
+from .profile import PROFILES, AgentProfile, ContextConfig, RetrievalConfig, get_profile
+from .session import AgentSession
 from .state import CodingAgentState, MultiAgentState
 from .subagents import (
     SubagentName,
@@ -24,7 +32,15 @@ from .types import (
 __all__ = [
     # Single mode
     "create_coding_agent",
+    "create_agent",
     "CodingAgentState",
+    # Profile / Session (static definition vs runtime)
+    "AgentProfile",
+    "AgentSession",
+    "ContextConfig",
+    "RetrievalConfig",
+    "PROFILES",
+    "get_profile",
     # Subagents mode
     "SubagentsWorkflowRunner",
     "build_subagents_workflow",
@@ -36,6 +52,12 @@ __all__ = [
     # Shared
     "MultiAgentState",
     "MemoryMiddleware",
+    "ToolGuardMiddleware",
+    # Intent recognition
+    "IntentDecision",
+    "ToolIntentClassifier",
+    "RequestIntentRouter",
+    "RouteDecision",
     # Types (public)
     "CoordinationPhase",
     "CoordinationState",
