@@ -1,4 +1,12 @@
 from .config import get_config_section, load_config, reset_config_cache
+from .loader import (
+    ConfigMerger,
+    build_layered_config,
+    deep_merge,
+    load_config_file,
+    load_env_overrides,
+)
+from .schema import AppConfig, validate_config
 from .config_writer import (
     VALID_AGENT_MODES,
     add_model_profile,
@@ -16,6 +24,13 @@ __all__ = [
     "get_config_section",
     "load_config",
     "reset_config_cache",
+    "ConfigMerger",
+    "build_layered_config",
+    "deep_merge",
+    "load_config_file",
+    "load_env_overrides",
+    "AppConfig",
+    "validate_config",
     "VALID_AGENT_MODES",
     "add_model_profile",
     "get_agent_mode",

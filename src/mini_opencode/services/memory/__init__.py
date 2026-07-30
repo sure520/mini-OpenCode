@@ -22,6 +22,7 @@ Legacy (preserved for backward compat):
 """
 
 # -- New architecture exports --
+from .agents_md_provider import AgentsMdProvider, default_agents_md_paths
 from .compressor import ContextCompressor
 from .local_store import LocalMemoryProvider
 from .manager import MemoryManager, build_memory_context_block, sanitize_context
@@ -67,6 +68,8 @@ from .types import (
 
 __all__ = [
     # New architecture
+    "AgentsMdProvider",
+    "default_agents_md_paths",
     "MemoryProvider",
     "MemoryManager",
     "MemoryStore",

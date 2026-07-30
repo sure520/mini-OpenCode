@@ -100,6 +100,9 @@ def grep_tool(
     cmd.append(pattern)
 
     # Add path if specified
+    # 搜索基于 ripgrep 子进程（支持相对路径，本地性能最优）。全量后端化
+    # 搜索（对齐 deepagents 协议内置 grep）未在 P2 实现，已登记为遗留
+    # 事项（见 docs/progress/dev-plan-全阶段回顾报告.md §三）。
     search_path = path if path else "."
     cmd.append(search_path)
 

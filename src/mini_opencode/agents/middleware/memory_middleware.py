@@ -16,12 +16,17 @@ This is intentionally slim (~150 lines) — complexity belongs in the modules.
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NotRequired
 
 import structlog
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
-from langchain.agents.middleware.types import AgentMiddleware, ModelRequest, ModelResponse
+from langchain.agents.middleware.types import (
+    AgentMiddleware,
+    AgentState,
+    ModelRequest,
+    ModelResponse,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -33,6 +38,12 @@ if TYPE_CHECKING:
 logger = structlog.get_logger()
 
 
+class MemoryState(AgentState):
+    """State fields contributed by MemoryMiddleware via `state_schema`."""
+
+    memory_context: NotRequired[str]
+
+
 class MemoryMiddleware(AgentMiddleware):
     """Thin delegation layer — all logic handled by MemoryManager and ContextCompressor.
 
@@ -41,6 +52,8 @@ class MemoryMiddleware(AgentMiddleware):
     - awrap_model_call: validate messages + inject memory context (first call only)
     - aafter_agent: sync turn to all providers for persistence
     """
+
+    state_schema = MemoryState
 
     def __init__(
         self,
@@ -195,6 +208,21 @@ class MemoryMiddleware(AgentMiddleware):
         await self.memory_manager.sync_all(user_text, ai_text)
 
         return None
+
+    # ==================== Incremental Hooks (P2 T2.1) ====================
+
+    async def on_context_overflow(self, token_count: int, limit: int) -> None:
+        """Log an early-warning breadcrumb when the context window nears its limit.
+
+        Compression itself is driven by the staged pipeline / compressor in
+        ``abefore_agent``; this incremental hook surfaces the pressure signal
+        for observability and lets future providers pre-flush on overflow.
+        """
+        logger.warning(
+            "memory_middleware.context_overflow",
+            token_count=token_count,
+            limit=limit,
+        )
 
     # ==================== Private Helpers ====================
 

@@ -4,6 +4,12 @@ from .chat_model import (
     init_chat_model_with_gateway,
     is_gateway_enabled,
 )
+from .provider_profile import (  # noqa: F401
+    ProviderProfile,
+    apply_provider_profile,
+    get_provider_profile,
+    register_provider_profile,
+)
 from .ids import (
     Mem0Id,
     MemoryId,
@@ -71,6 +77,11 @@ __all__ = [
     "get_model_for_request",
     "init_chat_model_with_gateway",
     "is_gateway_enabled",
+    # Provider profiles (P1)
+    "ProviderProfile",
+    "apply_provider_profile",
+    "get_provider_profile",
+    "register_provider_profile",
     # ID types
     "SessionId",
     "TaskId",

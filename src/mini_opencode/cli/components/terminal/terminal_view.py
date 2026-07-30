@@ -156,7 +156,11 @@ class TerminalView(VerticalScroll):
 
     def _update_selection(self) -> None:
         """Update selection highlighting"""
-        self._clear_selection()
+        # Reset only the highlight; _clear_selection would also wipe the
+        # selection anchors that were just set by the mouse handlers.
+        for item in self._selected_items:
+            item.remove_class("selected")
+        self._selected_items.clear()
 
         if self._selection_start is None or self._selection_end is None:
             return
@@ -182,11 +186,15 @@ class TerminalView(VerticalScroll):
         """Copy selected text to clipboard."""
         if not self._selected_items:
             return
-        text = "\n".join(
-            item.renderable
-            for item in self._selected_items
-            if hasattr(item, "renderable")
-        )
+        parts: list[str] = []
+        for item in self._selected_items:
+            # Static.renderable was removed in newer Textual; fall back to .content.
+            content = getattr(item, "renderable", None)
+            if content is None:
+                content = getattr(item, "content", None)
+            if content is not None:
+                parts.append(str(content))
+        text = "\n".join(parts)
         if text:
             self.app.copy_to_clipboard(text)
 

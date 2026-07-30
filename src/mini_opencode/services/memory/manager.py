@@ -35,6 +35,9 @@ from .provider import MemoryProvider
 
 logger = logging.getLogger(__name__)
 
+# 文件级零依赖 Provider，不占用唯一外部 Provider 名额
+_BUILTIN_CLASS_PROVIDERS = frozenset({"builtin", "agents_md"})
+
 
 # ---------------------------------------------------------------------------
 # Context fencing helpers
@@ -99,11 +102,11 @@ class MemoryManager:
     def add_provider(self, provider: MemoryProvider) -> None:
         """Register a memory provider.
 
-        Built-in provider (name ``"builtin"``) is always accepted.
-        Only **one** external (non-builtin) provider is allowed — a second
-        attempt is rejected with a warning.
+        Builtin-class providers (file-based, zero-dependency: ``builtin``
+        and ``agents_md``) are always accepted. Only **one** external
+        provider is allowed — a second attempt is rejected with a warning.
         """
-        is_builtin = provider.name == "builtin"
+        is_builtin = provider.name in _BUILTIN_CLASS_PROVIDERS
 
         if not is_builtin:
             if self._has_external:

@@ -133,6 +133,8 @@ memory:
   enabled: true
   user_id: default_user
   search_limit: 5
+  agents_md:
+    enabled: false           # opt-in：开启后 AGENTS.md（项目/.mini-opencode 或 ~/.mini-opencode）会注入 system prompt
   retrieval:
     hybrid: true             # BM25 + 向量召回经 RRF 融合
     rrf_k: 60
@@ -141,7 +143,7 @@ memory:
     top_k: 5
   # Tiered memory system configuration
   tiered:
-    enabled: true               # Use TieredMemoryManager instead of flat MemoryService
+    enabled: false              # Deprecated: TieredMemoryManager superseded by provider-based MemoryManager
     short_term_capacity: 100    # Max messages in short-term memory
     working_memory_capacity: 10 # Max task contexts in working memory
     working_memory_ttl_hours: 24 # Hours before working memory expires

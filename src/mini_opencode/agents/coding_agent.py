@@ -8,7 +8,13 @@ from langgraph.checkpoint.base import BaseCheckpointSaver
 
 from mini_opencode import project
 from mini_opencode.agents.intent.tool_intent import ToolIntentClassifier
-from mini_opencode.agents.middleware import MemoryMiddleware, ReflectionMiddleware
+from mini_opencode.agents.middleware import (
+    MemoryMiddleware,
+    MessageValidationMiddleware,
+    ReflectionMiddleware,
+    build_middleware_stack,
+    collect_middleware_tools,
+)
 from mini_opencode.agents.middleware.tool_guard import (
     ToolGuardMiddleware,
     register_builtin_policies,
@@ -18,7 +24,13 @@ from mini_opencode.agents.middleware.tool_result_offload import (
     is_offload_enabled,
 )
 from mini_opencode.agents.planning import plan_review_tool
-from mini_opencode.agents.profile import AgentProfile, get_profile
+from mini_opencode.agents.profile import (
+    AgentProfile,
+    HarnessProfile,
+    get_profile,
+    normalize_model_spec,
+    resolve_harness_profile,
+)
 from mini_opencode.agents.session import AgentSession
 from mini_opencode.platform_info import get_platform_info
 from mini_opencode.config import get_config_section
@@ -91,6 +103,39 @@ def _resolve_tools(profile: AgentProfile) -> list[BaseTool]:
     return [TOOL_MAP[n] for n in names if n in TOOL_MAP]
 
 
+def _apply_harness_to_tools(
+    tools: list[BaseTool], harness: HarnessProfile
+) -> list[BaseTool]:
+    """Apply harness tool exclusions and description overrides.
+
+    Overridden tools are copied so the global TOOL_MAP singletons stay
+    untouched across agents.
+    """
+    result: list[BaseTool] = []
+    for tool in tools:
+        name = getattr(tool, "name", None)
+        if name in harness.excluded_tools:
+            continue
+        override = harness.tool_description_overrides.get(name or "")
+        if override:
+            tool = tool.model_copy(update={"description": override})
+        result.append(tool)
+    return result
+
+
+def _apply_harness_to_middleware(
+    middleware: list[Any], harness: HarnessProfile
+) -> list[Any]:
+    """Strip harness-excluded middleware from the assembled stack by name."""
+    excluded = harness.excluded_middleware_names()
+    if not excluded:
+        return middleware
+    return [
+        mw for mw in middleware
+        if getattr(mw, "name", type(mw).__name__) not in excluded
+    ]
+
+
 def create_agent(
     profile: AgentProfile,
     session: AgentSession,
@@ -98,6 +143,7 @@ def create_agent(
     plugin_tools: list[BaseTool] | None = None,
     checkpointer: BaseCheckpointSaver | None = None,
     session_manager: SessionManager | None = None,
+    custom_middleware: list[Any] | None = None,
     **kwargs: Any,
 ) -> Any:
     """Create a runnable agent from a static profile and a runtime session.
@@ -108,6 +154,8 @@ def create_agent(
         plugin_tools: Additional tools (e.g. MCP tools) to append.
         checkpointer: LangGraph checkpointer for state persistence.
         session_manager: Session manager for pre-compression archiving.
+        custom_middleware: User middleware merged into the base layer by name
+            (same-name replaces in place, new names append before the tail).
         **kwargs: Extra keyword arguments forwarded to LangGraph's
             ``create_agent``.
 
@@ -117,6 +165,11 @@ def create_agent(
     log = get_agent_logger()
     plugin_tools = plugin_tools or []
 
+    # Bootstrap Profile registries (built-ins + entry points + config) once.
+    from mini_opencode.profiles import initialize_profiles
+
+    initialize_profiles()
+
     # Model — selected by the profile's agent mode.
     model = get_model_for_request(agent_mode=profile.agent_mode, has_images=False)
     model_name = (
@@ -125,6 +178,15 @@ def create_agent(
         or str(type(model).__name__)
     )
     log.info("model_initialized", model=str(model_name), agent_mode=profile.agent_mode)
+
+    # HarnessProfile — 按模型自动匹配运行时行为（prompt/工具/中间件增减）。
+    # 非 gateway 路径下 model_name 是裸模型名，必须传入 config 的 provider
+    # 才能命中 provider 级注册（如 register_harness_profile("deepseek", ...)）。
+    chat_settings = get_config_section(["models", "chat_model"]) or {}
+    provider = chat_settings.get("type") if isinstance(chat_settings, dict) else None
+    harness = resolve_harness_profile(
+        normalize_model_spec(str(model_name), provider=provider)
+    )
 
     memory_manager = session.memory_manager
 
@@ -137,8 +199,8 @@ def create_agent(
         summary_target_ratio=profile.context.summary_target_ratio,
     )
 
-    # Tools resolved from the profile.
-    tools = _resolve_tools(profile)
+    # Tools resolved from the profile, then filtered/overridden by the harness.
+    tools = _apply_harness_to_tools(_resolve_tools(profile), harness)
     tool_names = [t.name if hasattr(t, "name") else str(t) for t in tools]
     plugin_tool_names = [t.name if hasattr(t, "name") else str(t) for t in plugin_tools]
     log.info("tools_loaded", builtin_tools=tool_names, plugin_tools=plugin_tool_names)
@@ -157,6 +219,8 @@ def create_agent(
         PLATFORM=get_platform_info(),
         MEMORY_CONTEXT="",
     )
+    # HarnessProfile prompt overlay（base 替换 / suffix 追加）
+    system_prompt = harness.apply_prompt(system_prompt)
 
     # Memory middleware (thin delegation to MemoryManager).
     # Wrap compression + archive + memory prefetch into the staged
@@ -201,17 +265,39 @@ def create_agent(
     # the tool guard (which must stay closest to tool execution).
     refl_cfg = get_config_section(["agent", "reflection_enabled"])
     reflection_on = refl_cfg if isinstance(refl_cfg, bool) else profile.reflection_enabled
-    middleware: list[Any] = [summary_middleware, memory_middleware]
+
+    # Base layer: infrastructure middleware in fixed order.
+    core_mws: list[Any] = [
+        summary_middleware,
+        memory_middleware,
+        MessageValidationMiddleware(),
+    ]
+
+    # Tail layer: policy & safety middleware, always last. The tool-result
+    # offload sits just outside the tool guard so it observes the final tool
+    # result and can shrink oversized outputs before they enter the context
+    # window; the guard stays closest to execution.
+    tail_mws: list[Any] = []
     if reflection_on:
-        middleware.append(
-            ReflectionMiddleware(memory_manager, enabled=True)
-        )
-    # Tool-result offload sits just outside the tool guard so it observes the
-    # final tool result and can shrink oversized outputs before they enter the
-    # context window; the guard stays closest to execution.
+        tail_mws.append(ReflectionMiddleware(memory_manager, enabled=True))
     if is_offload_enabled():
-        middleware.append(ToolResultOffloadMiddleware())
-    middleware.append(tool_guard)
+        tail_mws.append(ToolResultOffloadMiddleware())
+    tail_mws.append(tool_guard)
+
+    # 用户/Harness 中间件合并后组装，再按 harness 排除名单过滤全栈
+    harness_mws = harness.materialize_extra_middleware()
+    merged_custom = [*harness_mws, *(custom_middleware or [])]
+    middleware = build_middleware_stack(core_mws, merged_custom, tail_mws)
+    middleware = _apply_harness_to_middleware(middleware, harness)
+
+    # Middleware-contributed tools (native `tools` attribute) are collected by
+    # LangChain's create_agent factory; log them here for observability.
+    contributed_tools = collect_middleware_tools(middleware)
+    if contributed_tools:
+        log.info(
+            "middleware_tools_contributed",
+            tools=[getattr(t, "name", str(t)) for t in contributed_tools],
+        )
 
     agent = _lc_create_agent(
         model=model,
@@ -256,7 +342,8 @@ def create_coding_agent(
         plugin_tools: Additional tools to add to the agent.
         checkpointer: Checkpointer to use for the agent.
         memory_service: Legacy memory service (attached for callers).
-        tiered_memory: Legacy tiered memory manager (accepted for compat).
+        tiered_memory: Deprecated — accepted for compat, ignored with a
+            DeprecationWarning. Use ``memory_manager`` instead.
         memory_manager: New MemoryManager orchestrator (preferred).
         session_manager: Session manager for pre-compression archiving.
         agent_mode: Agent mode (coding, debugger, tester, manager).
@@ -265,6 +352,15 @@ def create_coding_agent(
     Returns:
         The coding agent.
     """
+    if tiered_memory is not None:
+        import warnings
+
+        warnings.warn(
+            "create_coding_agent(tiered_memory=...) is deprecated and ignored; "
+            "pass memory_manager instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
     profile = get_profile(agent_mode)
     session = AgentSession.create(profile, memory_manager=memory_manager)
     agent = create_agent(

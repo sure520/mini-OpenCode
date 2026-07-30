@@ -1,7 +1,9 @@
+import os
 from pathlib import Path
 from typing import Literal
 
 from mini_opencode import project
+from mini_opencode.backends import LocalBackend, get_default_backend, validate_local_path
 from mini_opencode.cache.file_cache import file_cache
 from mini_opencode.logging_config import get_logger
 
@@ -19,7 +21,19 @@ class TextEditor:
 
     This tool allows reading, writing, and editing files with proper error handling
     and suggestions to help AI agents learn from mistakes.
+
+    底层文件 IO 统一通过 BackendProtocol（默认 LocalBackend）执行，
+    为后续沙箱/远程后端切换奠定基础。
     """
+
+    def __init__(self, backend: LocalBackend | None = None) -> None:
+        # 模块级单例在 import 期构造，此时项目根可能尚未由 CLI 设置；
+        # 未显式注入 backend 时改为每次访问惰性解析，跟随最新项目根。
+        self._injected_backend = backend
+
+    @property
+    def _backend(self) -> LocalBackend:
+        return self._injected_backend or get_default_backend()
 
     def validate_path(self, path: Path):
         """Validate the path for security and correctness.
@@ -30,29 +44,7 @@ class TextEditor:
         Raises:
             ValueError: If path is not absolute, contains directory traversal, or is outside allowed directories.
         """
-        if not path.is_absolute():
-            suggested_path = Path.cwd().resolve() / path
-            raise ValueError(
-                f"The path {path} is not an absolute path, it should start with `/`. Do you mean {suggested_path}?"
-            )
-
-        try:
-            resolved_path = path.resolve()
-        except Exception as e:
-            raise ValueError(f"Invalid path: {path}. Error: {e}")
-
-        path_str = str(path)
-        if '..' in path_str:
-            raise ValueError(
-                f"Path contains directory traversal attempts: {path}"
-            )
-
-        allowed_dir = project.root_dir
-        if not resolved_path.is_relative_to(allowed_dir):
-            raise ValueError(
-                f"Path {path} is outside the allowed project directory: {allowed_dir}. "
-                f"Files can only be accessed within {allowed_dir}."
-            )
+        validate_local_path(path, project.root_dir)
 
     def read(self, path: Path, read_range: list[int] | None = None) -> str:
         """Read the content of a file.
@@ -169,11 +161,11 @@ class TextEditor:
         return occurrences
 
     def read_file(self, path: Path, chunk_size: int = 8192) -> str:
-        """Read the raw content of a file with streaming support for large files.
+        """Read the raw content of a file through the backend, with caching.
 
         Args:
             path: The path to the file to read.
-            chunk_size: The size of each chunk to read (default: 8192 bytes).
+            chunk_size: Unused legacy parameter kept for API compatibility.
 
         Returns:
             str: The raw file content.
@@ -183,46 +175,30 @@ class TextEditor:
         """
         logger.info("Reading file", path=str(path))
 
-        # 尝试从缓存获取
         cached_content = file_cache.get(str(path))
         if cached_content:
             logger.debug("Cache hit for file", path=str(path))
             return cached_content
 
         try:
-            # 检查文件大小
-            file_size = path.stat().st_size
-            logger.debug("File size", path=str(path), size=file_size)
+            raw = self._backend.read_file_sync(str(path)).decode("utf-8")
+            # 与原 text 模式读取保持一致：统一换行符为 \n
+            content = raw.replace("\r\n", "\n").replace("\r", "\n")
 
-            # 对于小文件，直接读取
-            if file_size < 1024 * 1024:  # 小于1MB
-                logger.debug("Reading small file directly", path=str(path))
-                content = path.read_text(encoding="utf-8")
-            else:
-                # 对于大文件，使用流式读取
-                logger.debug("Reading large file with streaming", path=str(path))
-                content_chunks: list[str] = []
-                with open(path, 'r', encoding="utf-8") as f:
-                    while True:
-                        chunk = f.read(chunk_size)
-                        if not chunk:
-                            break
-                        content_chunks.append(chunk)
-                content = ''.join(content_chunks)
-
-            # 更新缓存（仅缓存小文件，避免内存占用过大）
-            if file_size < 1024 * 1024:  # 小于1MB
-                logger.debug("Caching file content", path=str(path))
+            # 仅缓存小文件，避免内存占用过大
+            if len(content) < 1024 * 1024:
                 file_cache.set(str(path), content)
 
-            logger.info("File read successfully", path=str(path), size=file_size)
+            logger.info("File read successfully", path=str(path), size=len(content))
             return content
+        except ValueError:
+            raise
         except Exception as e:
             logger.error("Error reading file", path=str(path), error=str(e))
             raise ValueError(f"Error reading {path}: {e}")
 
     def write_file(self, path: Path, content: str) -> None:
-        """Write content to a file, creating parent directories if necessary.
+        """Write content to a file through the backend.
 
         Args:
             path: The path to the file to write.
@@ -234,17 +210,16 @@ class TextEditor:
         logger.info("Writing file", path=str(path), content_length=len(content))
 
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            logger.debug("Created parent directories", path=str(path.parent))
-
-            path.write_text(content, encoding="utf-8")
-            logger.debug("Written content to file", path=str(path))
+            # 与原 text 模式写入保持一致：\n 翻译为平台换行符
+            normalized = content.replace("\r\n", "\n").replace("\n", os.linesep)
+            self._backend.write_file_sync(str(path), normalized.encode("utf-8"))
 
             # 清除缓存，确保下次读取时获取最新内容
             file_cache.clear(str(path))
-            logger.debug("Cleared file cache", path=str(path))
 
             logger.info("File written successfully", path=str(path))
+        except ValueError:
+            raise
         except Exception as e:
             logger.error("Error writing file", path=str(path), error=str(e))
             raise ValueError(f"Error writing to {path}: {e}")

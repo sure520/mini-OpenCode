@@ -1,11 +1,32 @@
 ---
 title: mini-OpenCode 开发日志 / 迭代记录
 created: 2026-07-20
-updated: 2026-07-23
+updated: 2026-07-29
 status: 持续更新
 ---
 
 # mini-OpenCode 开发日志 / 迭代记录
+
+---
+
+## 2026-07-29: 代码审查修复（基线 ad9c2b8）4 Critical + 5 警告
+
+### 修复 Bug
+
+- **openai ProviderProfile 击穿兼容端点**（Critical）: 内置 profile 无条件注入 `use_responses_api=True`，致自定义 `api_base` 的 OpenAI 兼容网关（DashScope/kimi 等）误走 `/responses` 端点 → 现仅在无自定义端点且用户未显式声明时生效
+- **默认 Backend import 期冻结项目根**（Critical）: `get_default_backend`/`TextEditor` 在 `set_root_dir()` 之前快照 cwd，致指定目录启动 TUI 与 SWE-bench 切换 workspace 后文件工具全部越界拒绝 → 改为根目录变化时重建/惰性解析
+- **HarnessProfile 主链路失效**（Critical）: 非 gateway 路径裸模型名查不到 provider 级注册 → `normalize_model_spec` 传入 config 的 `type`
+- **AgentsMdProvider 用户级路径死分支 + 默认开启**（Critical）: home 路径越项目根被 LocalBackend 必拒 → 项目根外路径改直接 Path IO（只读）；`memory.agents_md.enabled` 改为 opt-in 默认关闭
+- **config_writer 损坏 TOML 配置**: 读按后缀分派（YAML/TOML）；写入 TOML 时拒绝并提示（stdlib 无 TOML writer）
+- **SandboxBackend.write_file 父目录推导错误**: 无 `/` 路径会先 `mkdir` 同名目录致写入必败 → `rpartition` 判断后无目录前缀跳过 mkdir
+- **LangGraphServer 管道死锁风险**: PIPE 无人消费，64KB 写满后子进程阻塞 → 默认 DEVNULL，可选 `log_path` 重定向
+- **悬空符号链接击穿 ls/tree**: `list_dir_sync` 逐条目 `stat()` 容错；ls/tree 区分“越界”与“不存在”文案；tree 相对路径基于项目根解析、默认根改为项目根（非 cwd）
+- **自弃自用告警**: agent_controller/model_switcher 不再向 `create_coding_agent` 传已废弃的 `tiered_memory=`；随附配置 `memory.tiered.enabled` 默认改为 `false`（与弃用定位一致），默认路径不再构造 TieredMemoryManager、不再触发 DeprecationWarning
+
+### 重要说明
+
+- **DeltaChannel checkpoint 格式单向迁移**: `messages` 通道改用 DeltaChannel（Beta）后，新格式写入的 checkpoint **回退旧版本代码后不可读**（旧会话可前向恢复）；升级前请备份 `~/.mini-opencode/sessions/`
+- **安全**: 已删除文件中硬编码过的 DashScope key 仍存在于 git 历史，需到控制台吊销/轮换
 
 ---
 

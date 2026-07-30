@@ -20,11 +20,12 @@ mini-OpenCode 是一个基于 **LangGraph** 的 AI Coding Agent。用户通过 *
 7. **流式渲染**: `AIMessageChunk` 通过 `MarkdownStream` 逐 token 渲染到 `ToadConversation`
 8. **记忆同步**: 每轮对话结束后，`MemoryMiddleware` 将交互写入分层记忆系统
 
-### 三种运行模式
+### 两种运行模式
 
 - **单 Agent 模式**（默认）: `coding_agent` 直接处理所有请求
-- **Subagents 模式**: Supervisor 调度 5 个专项子 Agent（PLANNER / EXPLORE / CODER / TESTER / DEBUGGER）
-- **Workflow DAG 模式**: Plan-Code-Test-Fix 条件跳转流水线（最多 3 次迭代）
+- **Subagents 模式**: Supervisor 调度 5 个专项子 Agent（PLANNER / EXPLORE / CODER / TESTER / DEBUGGER），内部以 Plan-Code-Test-Fix 条件跳转编排（最多 3 次迭代）
+
+> 注：早期的独立「Workflow DAG 模式」已废弃并移除，其 Plan-Code-Test-Fix 编排能力已并入 Subagents 模式。
 
 ---
 
@@ -41,7 +42,7 @@ mini-OpenCode 是一个基于 **LangGraph** 的 AI Coding Agent。用户通过 *
 | `intent/` | 意图识别：`tool_intent.py`（工具安全分级）+ `request_router.py`（请求关键词路由） |
 | `planning/` | 规划系统：`plan.py`（结构化 Plan/Step/依赖）+ `plan_manager.py`（持久化）+ `reflection.py`（反思循环） |
 | `middleware/` | 插件式中间件：MemoryMiddleware / ToolGuard / ToolErrorEnhancer / MessageValidation / Reflection |
-| `subagents/` | 多 Agent Supervisor-Worker：registry（子Agent定义）+ builder（图构建）+ supervisor（DAG+HITL）+ runner（执行） |
+| `subagents/` | 多 Agent Supervisor-Worker：registry（子Agent定义）+ builder（图构建）+ supervisor（编排+HITL）+ runner（执行） |
 
 ### `src/mini_opencode/tools/` — 工具系统（14 个内置工具）
 
@@ -67,7 +68,7 @@ mini-OpenCode 是一个基于 **LangGraph** 的 AI Coding Agent。用户通过 *
 | `components/terminal/` | `TerminalView`（终端输出 + 鼠标选择 + ResizeGrip 调整大小） |
 | `components/editor/` | `EditorTabs` 标签页代码查看器 |
 | `components/todo/` | `TodoListView` 任务管理 |
-| `components/workflow/` | `WorkflowView` 子Agent DAG 进度 |
+| `components/workflow/` | `WorkflowView` 子Agent 工作流进度 |
 | `controllers/agent_controller.py` | **核心编排器**（~1097行）：所有Agent模式/工具调用/记忆/会话/取消/模型切换 |
 | `controllers/command_controller.py` | 14 个 Slash 命令 |
 | `controllers/streaming_handler.py` | Token 流式输出到 ToadConversation（MarkdownStream） |

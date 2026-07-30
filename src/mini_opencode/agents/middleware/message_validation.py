@@ -1,23 +1,29 @@
-"""Message validation utilities for preventing LLM API 400 errors.
+"""Message validation for preventing LLM API 400 errors.
 
 When a conversation is cancelled mid-execution (after the LLM made tool_calls
 but before tool results were received), the message list may contain AIMessages
 with ``tool_calls`` but no corresponding ``ToolMessage`` responses.  The LLM
 API requires every ``tool_call_id`` to have a matching ``ToolMessage``, so this
-module provides a shared function to add placeholder ToolMessages for any
-missing tool responses.
+module provides both a shared function and a middleware wrapper that add
+placeholder ToolMessages for any missing tool responses.
 
-This is used by:
+Users:
+- ``MessageValidationMiddleware`` — agent middleware stack (per model call)
 - ``subagents_workflow.py`` — supervisor_node and subagent agent_node
 - ``agent_controller.py`` — checkpoint sanitization before new turns
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import structlog
 from langchain_core.messages import AIMessage, ToolMessage
+
+from langchain.agents.middleware.types import AgentMiddleware, ModelRequest, ModelResponse
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 logger = structlog.get_logger()
 
@@ -52,7 +58,9 @@ def fix_incomplete_tool_calls(messages: list[Any]) -> list[Any]:
     for i, msg in enumerate(messages):
         if isinstance(msg, AIMessage) and msg.tool_calls:
             for tc in msg.tool_calls:
-                all_tool_call_ids[tc['id']] = i
+                tc_id = tc.get('id')
+                if tc_id:
+                    all_tool_call_ids[tc_id] = i
         elif isinstance(msg, ToolMessage):
             satisfied_ids.add(msg.tool_call_id)
 
@@ -84,3 +92,26 @@ def fix_incomplete_tool_calls(messages: list[Any]) -> list[Any]:
             )
 
     return fixed
+
+
+class MessageValidationMiddleware(AgentMiddleware):
+    """Repair incomplete tool-call sequences before each model call.
+
+    Wraps :func:`fix_incomplete_tool_calls` as a standard ``AgentMiddleware``
+    so the repair runs inside the middleware stack instead of ad-hoc call
+    sites.
+    """
+
+    @property
+    def name(self) -> str:
+        return "MessageValidationMiddleware"
+
+    async def awrap_model_call(
+        self,
+        request: ModelRequest,
+        handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
+    ) -> ModelResponse:
+        fixed = fix_incomplete_tool_calls(request.messages)
+        if fixed is not request.messages:
+            request = request.override(messages=fixed)
+        return await handler(request)

@@ -72,6 +72,10 @@ class TestEvalRunnerLoadDataset:
         if not datasets_dir.exists():
             pytest.skip("eval_datasets not found")
         for ds_file in datasets_dir.glob("*.json"):
+            meta = json.loads(ds_file.read_text(encoding="utf-8"))
+            # 参考轨迹数据集（如 swe_smith_trajs）不含评测任务，跳过
+            if isinstance(meta, dict) and meta.get("format") == "reference":
+                continue
             tasks = EvalRunner.load_dataset(ds_file)
             assert len(tasks) > 0, f"Dataset {ds_file.name} has no tasks"
             for task in tasks:

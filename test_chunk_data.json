@@ -33,7 +33,7 @@
       "event_type": "messages",
       "chunk_type": "<class 'tuple'>",
       "message_type": "<class 'langchain_core.messages.ai.AIMessage'>",
-      "metadata": "{'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:72391585-d08e-c8f9-1440-0a540caea70c', 'checkpoint_ns': 'model:72391585-d08e-c8f9-1440-0a540caea70c', 'ls_provider': 'litellm', 'ls_model_type': 'chat', 'ls_model_name': 'deepseek-chat', 'ls_temperature': 0.0, 'ls_integration': 'langchain_chat_model'}"
+      "metadata": "{'ls_integration': 'langchain_chat_model', 'lc_agent_name': 'coding_agent', 'thread_id': 'thread_1', 'langgraph_step': 3, 'langgraph_node': 'model', 'langgraph_triggers': ('branch:to:model',), 'langgraph_path': ('__pregel_pull', 'model'), 'langgraph_checkpoint_ns': 'model:4235b64a-bf85-d11c-8ff5-628daa0c6ea9', 'checkpoint_ns': 'model:4235b64a-bf85-d11c-8ff5-628daa0c6ea9', 'ls_provider': 'litellm', 'ls_model_type': 'chat', 'ls_model_name': 'deepseek-chat', 'ls_temperature': 0.0, 'lc_versions': {'langchain-core': '1.5.2', 'langchain': '1.3.14'}}"
     },
     {
       "event_type": "updates",
@@ -51,7 +51,7 @@
           "messages": [
             {
               "type": "<class 'langchain_core.messages.ai.AIMessage'>",
-              "content": "你好！我是 **mini-OpenCode**，一个开源的编码助手智能体。我的主要能力包括：\n\n## 我能做什么\n\n- **代码开发**：阅读、创建、修改项目文件，完成编码任务\n- **项目管理**：浏览项目结构，理解代码库，进行文件操作\n- **搜索与调研**：通过网页搜索和爬取获取信息\n- **任务规划**：对复杂任务使用 TODO 列表进行分步管理\n- **Shell 执行**：在 Wind",
+              "content": "你好！我是 **mini-OpenCode**，一个开源的编码助手智能体。我可以帮助你完成各种编程任务，包括：\n\n- 📁 **文件操作**：创建、读取、编辑文件\n- 🔍 **代码搜索**：使用强大的搜索工具查找代码内容\n- 💻 **命令执行**：运行 Shell 命令（安装依赖、运行测试等）\n- 🌐 **网页搜索与抓取**：获取网络信息\n- 📋 **任务管理**：使用 TODO 列表跟踪复杂任务\n",
               "tool_calls": []
             }
           ]

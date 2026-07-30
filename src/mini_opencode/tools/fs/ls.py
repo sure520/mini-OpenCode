@@ -3,6 +3,7 @@ from pathlib import Path
 
 from langchain.tools import ToolRuntime, tool
 
+from mini_opencode.backends import get_default_backend, validate_local_path
 from mini_opencode.tools.reminders import generate_reminders
 
 from .ignore import DEFAULT_IGNORE_PATTERNS
@@ -30,20 +31,30 @@ def ls_tool(
     _path = Path(path)
     if not _path.is_absolute():
         return f"Error: the path {path} is not an absolute path. Please provide an absolute path.{reminders}"
-    if not _path.exists():
+
+    backend = get_default_backend()
+    # 先区分“越界”与“不存在”：exists_sync 对两者都返回 False，会误导模型
+    try:
+        validate_local_path(_path, backend.root_dir)
+    except ValueError as e:
+        return f"Error: {e}{reminders}"
+
+    if not backend.exists_sync(path):
         return f"Error: the path {path} does not exist. Please provide a valid path.{reminders}"
 
-    if not _path.is_dir():
+    if not backend.is_dir_sync(path):
         return f"Error: the path {path} is not a directory. Please provide a valid directory path.{reminders}"
 
-    # Get all items in the directory
+    # Get all items in the directory through the backend
     try:
-        items = list(_path.iterdir())
+        entries = backend.list_dir_sync(path)
     except PermissionError:
         return f"Error: permission denied to access the path {path}.{reminders}"
+    except (ValueError, OSError) as e:
+        return f"Error: {e}{reminders}"
 
     # Sort items: directories first, then files, both alphabetically
-    items.sort(key=lambda x: (x.is_file(), x.name.lower()))
+    entries.sort(key=lambda x: (not x.is_dir, x.name.lower()))
 
     def should_exclude(name: str, patterns: list[str]) -> bool:
         """Check if a file name matches any of the given ignore patterns."""
@@ -56,11 +67,10 @@ def ls_tool(
 
     # Apply match patterns if provided
     if match:
-        filtered_items = []
-        for item in items:
-            if any(fnmatch.fnmatch(item.name, pattern) for pattern in match):
-                filtered_items.append(item)
-        items = filtered_items
+        entries = [
+            e for e in entries
+            if any(fnmatch.fnmatch(e.name, pattern) for pattern in match)
+        ]
 
     # Apply ignore patterns (default + user provided)
     all_ignore = ignore or []
@@ -68,18 +78,18 @@ def ls_tool(
         all_ignore += DEFAULT_IGNORE_PATTERNS
 
     if all_ignore:
-        items = [item for item in items if not should_exclude(item.name, all_ignore)]
+        entries = [e for e in entries if not should_exclude(e.name, all_ignore)]
 
     # Format the output
-    if not items:
+    if not entries:
         return f"No items found in {path}.{reminders}"
 
     result_lines = []
-    for item in items:
-        if item.is_dir():
-            result_lines.append(item.name + "/")
+    for entry in entries:
+        if entry.is_dir:
+            result_lines.append(entry.name + "/")
         else:
-            result_lines.append(item.name)
+            result_lines.append(entry.name)
 
     return (
         f"Here's the result in {path}: \n```\n"

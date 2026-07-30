@@ -3,6 +3,7 @@ from pathlib import Path
 
 from langchain.tools import ToolRuntime, tool
 
+from mini_opencode.backends import LocalBackend, get_default_backend, validate_local_path
 from mini_opencode.tools.reminders import generate_reminders
 
 from .ignore import DEFAULT_IGNORE_PATTERNS
@@ -45,10 +46,16 @@ def generate_tree(
     max_depth: int | None = None,
     current_depth: int = 0,
     ignore_patterns: list[str] | None = None,
+    backend: LocalBackend | None = None,
 ) -> tuple[list[str], int, int]:
-    """Recursively generate tree structure and return (lines, dir_count, file_count)."""
+    """Recursively generate tree structure and return (lines, dir_count, file_count).
+
+    目录枚举通过 BackendProtocol（默认 LocalBackend）执行。
+    """
     if ignore_patterns is None:
         ignore_patterns = []
+    if backend is None:
+        backend = get_default_backend()
 
     lines: list[str] = []
     dir_count = 0
@@ -61,12 +68,15 @@ def generate_tree(
     try:
         # Get all entries and sort them (directories first, then files)
         entries = sorted(
-            directory.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower())
+            backend.list_dir_sync(str(directory)),
+            key=lambda x: (not x.is_dir, x.name.lower()),
         )
 
         # Filter out ignored entries
         entries = [
-            e for e in entries if not should_ignore(e, root_dir, ignore_patterns)
+            e
+            for e in entries
+            if not should_ignore(directory / e.name, root_dir, ignore_patterns)
         ]
 
         for index, entry in enumerate(entries):
@@ -81,18 +91,19 @@ def generate_tree(
                 extension = "│   "
 
             # Add the entry
-            if entry.is_dir():
+            if entry.is_dir:
                 lines.append(f"{prefix}{connector}{entry.name}/")
                 dir_count += 1
                 # Recurse into subdirectory
                 if max_depth is None or current_depth + 1 < max_depth:
                     sub_lines, sub_dirs, sub_files = generate_tree(
-                        entry,
+                        directory / entry.name,
                         root_dir,
                         prefix + extension,
                         max_depth,
                         current_depth + 1,
                         ignore_patterns,
+                        backend,
                     )
                     lines.extend(sub_lines)
                     dir_count += sub_dirs
@@ -127,15 +138,28 @@ def tree_tool(
     """
     reminders = generate_reminders(runtime)
 
-    # Set search path
-    search_path = Path(path).expanduser() if path else Path.cwd()
+    backend = get_default_backend()
+    # 默认使用项目根（而非 cwd，二者在 CLI 指定目录启动时不一致）；
+    # 相对路径先基于项目根解析为绝对路径。
+    if path:
+        search_path = Path(path).expanduser()
+        if not search_path.is_absolute():
+            search_path = Path(backend.root_dir) / search_path
+    else:
+        search_path = Path(backend.root_dir)
+
+    # 区分“越界”与“不存在”，避免项目根外路径被误报为 does not exist
+    try:
+        validate_local_path(search_path, backend.root_dir)
+    except ValueError as e:
+        return f"Error: {e}{reminders}"
 
     try:
         # Validate path
-        if not search_path.exists():
+        if not backend.exists_sync(str(search_path)):
             return f"Error: Path '{search_path}' does not exist.{reminders}"
 
-        if not search_path.is_dir():
+        if not backend.is_dir_sync(str(search_path)):
             return f"Error: Path '{search_path}' is not a directory.{reminders}"
 
         # Enforce max_depth constraint

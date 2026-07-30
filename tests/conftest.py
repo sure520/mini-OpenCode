@@ -1,5 +1,12 @@
 """Test fixtures for mini-OpenCode tests."""
 
+# Pre-import pydantic.root_model so it is present in sys.modules before litellm's
+# lazily-imported ``types.interactions.generated`` builds ``RootModel[...]``.
+# Under coverage instrumentation the import ordering otherwise triggers
+# ``KeyError: 'pydantic.root_model'`` (a litellm+pydantic+coverage interaction,
+# not a project defect). This makes ``pytest --cov`` runnable across the repo.
+import pydantic.root_model  # noqa: F401
+
 import tempfile
 from pathlib import Path
 from typing import Generator

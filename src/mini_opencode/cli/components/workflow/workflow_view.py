@@ -1,6 +1,6 @@
 """Workflow progress view component.
 
-Displays the current state of the multi-agent DAG workflow,
+Displays the current state of the Supervisor-Worker (subagents) workflow,
 including phase, subtask status, and iteration information.
 """
 
@@ -33,7 +33,7 @@ class WorkflowView(Static):
         "supervisor": "SUPERVISING",
         "tools": "EXECUTING",
         "question_handler": "WAITING_FOR_USER",
-        # DAG workflow nodes
+        # Subagent worker phases
         "planner": "PLANNING",
         "explore": "EXPLORING",
         "coder": "CODING",

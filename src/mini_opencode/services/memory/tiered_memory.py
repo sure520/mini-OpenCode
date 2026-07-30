@@ -241,11 +241,22 @@ class TieredMemoryManager:
     ) -> None:
         """Initialize the tiered memory manager.
 
+        .. deprecated::
+            Use :class:`mini_opencode.services.memory.MemoryManager` instead.
+
         Args:
             config: Configuration for the memory system.
             user_id: User identifier for memory isolation.
             mem0_enabled: Whether to enable Mem0 long-term memory.
         """
+        import warnings
+
+        warnings.warn(
+            "TieredMemoryManager is deprecated; use MemoryManager "
+            "(provider-based architecture) instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
         self.config = config or TieredMemoryConfig()
         self.user_id = user_id
 

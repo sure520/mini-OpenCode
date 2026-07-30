@@ -94,7 +94,10 @@ def build_memory_manager() -> MemoryManager:
 
     Registration strategy:
         1. Always register builtin ``MemoryStore`` (file-based).
-        2. Register ONE external provider: Mem0 if available, else the
+        2. Optionally register ``AgentsMdProvider``（零依赖文件级记忆，
+           由 ``memory.agents_md.enabled`` 开关，opt-in，默认关闭：避免
+           既有用户升级后 AGENTS.md 被静默注入 system prompt）。
+        3. Register ONE external provider: Mem0 if available, else the
            local SQLite FTS5 provider.
 
     Returns:
@@ -105,6 +108,22 @@ def build_memory_manager() -> MemoryManager:
     memory_dir = Path(project.root_dir) / ".mini-opencode" / "memory"
     builtin = MemoryStore(storage_dir=memory_dir)
     manager.add_provider(builtin)
+
+    agents_md_cfg = get_config_section(["memory", "agents_md", "enabled"])
+    if bool(agents_md_cfg):
+        from mini_opencode.backends import get_default_backend
+        from mini_opencode.services.memory.agents_md_provider import (
+            AgentsMdProvider,
+            default_agents_md_paths,
+        )
+
+        manager.add_provider(
+            AgentsMdProvider(
+                backend=get_default_backend(),
+                search_paths=default_agents_md_paths(str(project.root_dir)),
+            )
+        )
+        log.info("memory_provider_registered", provider="agents_md")
 
     memory_user_id = get_config_section(["memory", "user_id"])
     memory_user_id = memory_user_id if isinstance(memory_user_id, str) else "default"

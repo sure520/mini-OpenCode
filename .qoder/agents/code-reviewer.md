@@ -48,7 +48,7 @@ mini-OpenCode 是一个基于 LangGraph 的 AI 编程智能体，使用 Textual 
 
 ### 代码风格
 - 命名规范：snake_case（函数/变量）、PascalCase（类）、UPPER_SNAKE_CASE（常量）
-- Google 风格文档字符串
+- Docstring 符合 `.qoder/rules/AGENT.md` 注释规范：仅功能不显而易见的公共模块/类/函数需要 Google 风格 docstring，禁止为每个函数都添加
 - 导入顺序：标准库 → 第三方 → 本地模块
 - 无硬编码凭证或敏感信息
 

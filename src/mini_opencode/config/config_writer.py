@@ -45,29 +45,48 @@ def get_config_path() -> Path:
 
 
 def load_raw_config() -> dict[str, Any]:
-    """Load config.yaml *without* env-var expansion.
+    """Load the active config *without* env-var expansion.
 
-    Returns an empty dict if the file does not exist, so the writer can
-    bootstrap a fresh config on first save.
+    Dispatches on file suffix (YAML or TOML). Returns an empty dict if the
+    file does not exist, so the writer can bootstrap a fresh config on
+    first save.
     """
     path = get_config_path()
     if not path.exists():
         return {}
-    with path.open("r", encoding="utf-8") as f:
-        data = yaml.safe_load(f) or {}
+    if path.suffix.lower() == ".toml":
+        import tomllib
+
+        with path.open("rb") as f:
+            data = tomllib.load(f)
+    else:
+        with path.open("r", encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
     if not isinstance(data, dict):
-        raise ValueError(f"config.yaml root must be a mapping, got {type(data).__name__}")
+        raise ValueError(f"config root must be a mapping, got {type(data).__name__}")
     return data
 
 
 def save_raw_config(config: dict[str, Any]) -> None:
     """Persist ``config`` to disk and invalidate the cache.
 
+    Only YAML configs are writable — the stdlib has no TOML writer, and
+    dumping YAML into a ``.toml`` file would corrupt it for the next
+    ``tomllib.load``. TOML users must edit the file manually.
+
     YAML comments in the original file are lost because we only depend on
     the stdlib ``yaml`` module. This is an accepted trade-off: users already
     keep ``config.example.yaml`` as a comment-rich reference.
+
+    Raises:
+        ValueError: If the active config file is TOML.
     """
     path = get_config_path()
+    if path.suffix.lower() == ".toml":
+        raise ValueError(
+            f"Cannot write to TOML config {path}: in-app config editing only "
+            "supports YAML. Edit the file manually or switch to config.yaml."
+        )
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as f:
         yaml.safe_dump(
@@ -175,7 +194,7 @@ def get_agent_mode() -> str:
     mode = workflow_cfg.get("default_mode", "single")
     if mode not in VALID_AGENT_MODES:
         return "single"
-    return mode
+    return str(mode)
 
 
 # ---------------------------------------------------------------------------
@@ -202,7 +221,7 @@ def _ensure_profiles_list(cfg: dict[str, Any]) -> list[dict[str, Any]]:
             )
         )
     models["profiles"] = seeded
-    return models["profiles"]
+    return seeded
 
 
 _REQUIRED_PROFILE_FIELDS = ("name", "type", "model", "api_key")

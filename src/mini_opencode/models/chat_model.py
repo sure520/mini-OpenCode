@@ -13,6 +13,7 @@ from langchain_deepseek import ChatDeepSeek
 from langchain_openai.chat_models import ChatOpenAI
 
 from mini_opencode.config import get_config_section
+from mini_opencode.models.provider_profile import apply_provider_profile
 
 # VLM model name patterns for vision capability detection
 VLM_MODEL_PATTERNS: list[str] = [
@@ -133,6 +134,17 @@ def init_chat_model(vlm_enabled: bool = False) -> BaseChatModel:
     model_type = rest_settings.pop("type", None)
     rest_settings.pop("model", None)
     rest_settings.pop("api_key", None)
+
+    # ProviderProfile: 层叠注册的构造参数（config 显式值优先）
+    spec = f"{model_type or 'openai'}:{model_name}"
+    # 自定义 OpenAI 兼容网关（DashScope/kimi 等）普遍不支持 /responses 端点：
+    # 除非用户在 config 中显式声明 use_responses_api，否则在存在自定义
+    # api_base/base_url 时丢弃 profile 注入的该标志，避免行为漂移。
+    custom_endpoint = bool(rest_settings.get("api_base") or rest_settings.get("base_url"))
+    explicit_responses_api = "use_responses_api" in rest_settings
+    rest_settings = apply_provider_profile(spec, rest_settings)
+    if custom_endpoint and not explicit_responses_api:
+        rest_settings.pop("use_responses_api", None)
 
     if model_type in ["deepseek", "kimi", "doubao"]:
         return ChatDeepSeek(model=model_name, api_key=api_key, **rest_settings)

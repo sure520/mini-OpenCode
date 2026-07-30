@@ -11,11 +11,10 @@ Covers:
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 from textual.app import App, ComposeResult
-from textual.containers import VerticalScroll
 from textual.widgets import Static
 
 from mini_opencode.cli.components.terminal.terminal_view import TerminalView
@@ -253,7 +252,9 @@ class TestTerminalViewSelection:
     ) -> None:
         pilot = terminal_app
         tv = pilot.app.query_one("#terminal", TerminalView)
-        # No children – should not raise
+        # Truly empty children – should not raise
+        tv.clear()
+        await pilot.pause()
         tv._selection_start = 0
         tv._selection_end = 2
         tv._update_selection()
@@ -282,7 +283,6 @@ class TestTerminalViewKeyForwarding:
 
     async def test_key_to_chars_mapping(self) -> None:
         """Unit test for _key_to_chars static method."""
-        from textual import events
 
         # We can't easily construct real Key events in headless mode,
         # so test the static method directly.

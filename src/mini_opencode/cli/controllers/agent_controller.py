@@ -36,8 +36,6 @@ from mini_opencode.cli.components.toad import (
 from mini_opencode.cli.components.workflow import WorkflowView
 from mini_opencode.config import (
     get_config_section,
-    set_active_chat_model,
-    set_agent_mode,
 )
 from mini_opencode.config.memory_config import (
     get_tiered_memory_config,
@@ -55,6 +53,8 @@ from mini_opencode.tools.sandbox.manager import SandboxManager, get_sandbox_mana
 
 from .streaming_handler import StreamingHandler
 from .tool_call_handler import ToolCallHandler
+from .error_handler import classify_error, format_user_error
+from .model_switcher import ModelSwitcher
 
 
 def _finalize_streamed_tool_calls(
@@ -118,6 +118,8 @@ class AgentController:
         # Delegated handlers (created during init_agent)
         self._stream_handler: StreamingHandler | None = None
         self._tool_handler: ToolCallHandler | None = None
+        # Mode / model switching delegate (P3 T3.1 extraction)
+        self._model_switcher = ModelSwitcher(self)
 
     @property
     def is_generating(self) -> bool:
@@ -280,7 +282,6 @@ class AgentController:
                 plugin_tools=self._mcp_tools,
                 checkpointer=self._session.checkpointer,
                 memory_service=self._memory_service,
-                tiered_memory=self._tiered_memory,
                 session_manager=self._session,
                 agent_mode="coding",
             )
@@ -379,15 +380,14 @@ class AgentController:
         except Exception as e:
             if not self._cancelled:
                 conv = self._conv()
-                tb = traceback.format_exc()
-                # Show a user-friendly error with a short traceback hint
-                short_tb = tb.splitlines()[-2:] if tb else []
-                conv.add_agent_response(
-                    f"An error occurred: {e}\n"
-                    + ("\n".join(short_tb) if short_tb else "")
-                    + "\nPlease try again."
+                # Classify into an actionable category with a user-facing hint.
+                conv.add_agent_response(f"{format_user_error(e)}\n\nPlease try again.")
+                self._log.error(
+                    "agent_error",
+                    error=str(e),
+                    category=classify_error(e).value,
+                    traceback=traceback.format_exc(),
                 )
-                self._log.error("agent_error", error=str(e), traceback=traceback.format_exc())
         finally:
             self.is_generating = False
             self._update_status_bar()
@@ -919,89 +919,16 @@ class AgentController:
     # ==================== Mode Management ====================
 
     def toggle_mode(self) -> str:
-        """Toggle between single-agent and subagents mode."""
-        if self.is_generating:
-            return "Cannot switch mode while agent is running."
-
-        workflow_enabled = get_config_section(['workflow', 'enabled'])
-        if not (isinstance(workflow_enabled, bool) and workflow_enabled):
-            return "Workflow mode is not enabled in config. Set workflow.enabled: true."
-
-        old_mode = self._mode
-        if self._mode == "single":
-            self._mode = "subagents"
-        else:
-            self._mode = "single"
-
-        self._log.info("mode_toggled", from_mode=old_mode, to_mode=self._mode)
-        return self._mode
+        """Toggle between single-agent and subagents mode (delegates to ModelSwitcher)."""
+        return self._model_switcher.toggle_mode()
 
     def switch_agent_mode(self, mode: str) -> str:
-        """Switch the active agent mode and persist it to config.yaml."""
-        if self.is_generating:
-            return "Cannot switch mode while agent is running."
-        if mode not in ("single", "subagents"):
-            return f"Invalid mode: {mode!r}"
-
-        try:
-            set_agent_mode(mode)
-        except Exception as e:
-            return f"Failed to persist mode: {e}"
-
-        max_iter = get_config_section(['workflow', 'max_fix_iterations'])
-        max_iter = max_iter if isinstance(max_iter, int) else 3
-        try:
-            if mode == "subagents" and self._subagents_runner is None:
-                self._subagents_runner = SubagentsWorkflowRunner(
-                    max_iterations=max_iter,
-                    checkpointer=self._session.checkpointer,
-                )
-        except Exception as e:
-            return f"Failed to initialize {mode} runner: {e}"
-
-        self._mode = mode
-        self._log.info("agent_mode_switched", mode=mode)
-        conv = self._conv()
-        conv.add_shell_result(f"[Agent mode switched to: {mode}]")
-        return mode
+        """Switch the active agent mode and persist it (delegates to ModelSwitcher)."""
+        return self._model_switcher.switch_agent_mode(mode)
 
     def switch_chat_model(self, profile_name: str) -> str:
-        """Activate the given profile and rebuild the coding agent in-place."""
-        if self.is_generating:
-            return "Cannot switch model while agent is running."
-        try:
-            activated = set_active_chat_model(profile_name)
-        except KeyError:
-            return f"Model profile not found: {profile_name!r}"
-        except Exception as e:
-            return f"Failed to persist model switch: {e}"
-
-        try:
-            self._coding_agent = create_coding_agent(
-                plugin_tools=self._mcp_tools,
-                checkpointer=self._session.checkpointer,
-                memory_service=self._memory_service,
-                tiered_memory=self._tiered_memory,
-                session_manager=self._session,
-            )
-            self._subagents_runner = None
-            max_iter = get_config_section(['workflow', 'max_fix_iterations'])
-            max_iter = max_iter if isinstance(max_iter, int) else 3
-            if self._mode == "subagents":
-                self._subagents_runner = SubagentsWorkflowRunner(
-                    max_iterations=max_iter,
-                    checkpointer=self._session.checkpointer,
-                )
-        except Exception as e:
-            return f"Model activated in config but agent rebuild failed: {e}"
-
-        conv = self._conv()
-        model_name = activated.get("model", profile_name)
-        conv.add_shell_result(
-            f"[Chat model switched to: {profile_name} ({model_name})]"
-        )
-        self._log.info("chat_model_switched", profile=profile_name, model=model_name)
-        return profile_name
+        """Activate a profile and rebuild the agent (delegates to ModelSwitcher)."""
+        return self._model_switcher.switch_chat_model(profile_name)
 
     # ==================== Tool Call Handling ====================
     # Delegated to ToolCallHandler; kept as thin wrappers for
@@ -1111,7 +1038,6 @@ class AgentController:
                 plugin_tools=self._mcp_tools,
                 checkpointer=self._session.checkpointer,
                 memory_service=self._memory_service,
-                tiered_memory=self._tiered_memory,
                 session_manager=self._session,
             )
 

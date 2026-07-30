@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any
 import structlog
 from langchain_core.messages import AIMessage
 
-from langchain.agents.middleware.types import AgentMiddleware
+from langchain.agents.middleware.types import AgentMiddleware, AgentState
 
 from mini_opencode.agents.planning.reflection import ReflectionEngine
 
@@ -50,7 +50,7 @@ class ReflectionMiddleware(AgentMiddleware):
 
     async def aafter_agent(
         self,
-        state: dict[str, Any],
+        state: AgentState[Any],
         runtime: Any,
     ) -> dict[str, Any] | None:
         """Reflect once when the task is complete.
@@ -81,7 +81,7 @@ class ReflectionMiddleware(AgentMiddleware):
         return None
 
     @staticmethod
-    def _is_complete(state: dict[str, Any], messages: list[Any]) -> bool:
+    def _is_complete(state: AgentState[Any], messages: list[Any]) -> bool:
         """Heuristic: final AI message with no outstanding tool calls / todos.
 
         Args:
@@ -97,7 +97,8 @@ class ReflectionMiddleware(AgentMiddleware):
         # The turn ends on an assistant message that isn't requesting tools.
         if not isinstance(last, AIMessage) or getattr(last, "tool_calls", None):
             return False
-        for todo in state.get("todos") or []:
+        todos = state.get("todos") or []
+        for todo in todos if isinstance(todos, (list, tuple)) else []:
             status = getattr(todo, "status", None)
             if status is None and isinstance(todo, dict):
                 status = todo.get("status")

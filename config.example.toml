@@ -1,0 +1,35 @@
+# mini-OpenCode TOML 配置示例（与 config.example.yaml 等价的 TOML 形式）
+# 分层优先级：~/.mini-opencode/config.{yaml,toml} < 本文件 < MINI_OPENCODE_* 环境变量
+# 环境变量示例：MINI_OPENCODE_AGENT__PERMISSION_MODE=deny_dangerous
+
+[agent]
+profile = "coding"
+permission_mode = "ask_sensitive"
+reflection_enabled = true
+
+[tools]
+enabled = ["bash", "read", "write", "edit", "grep", "ls", "tree", "web_search", "web_crawl", "code_search", "plan_review"]
+mcp_enabled = true
+
+[models.chat_model]
+type = "deepseek"
+model = "deepseek-chat"
+api_key = "$DEEPSEEK_API_KEY"
+
+[models.gateway]
+enabled = false
+
+[sandbox]
+provider = "docker"
+
+[sandbox.docker]
+image = "python:3.12-slim"
+memory_limit = "512m"
+timeout = 300
+
+# HarnessProfile 声明式配置（按 provider 或 provider:model 注册）
+[profiles.harness."deepseek"]
+system_prompt_suffix = "Prefer concise responses."
+
+[profiles.harness."openai:gpt-5.4"]
+excluded_middleware = ["SummarizationMiddleware"]

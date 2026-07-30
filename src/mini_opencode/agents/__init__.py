@@ -6,7 +6,17 @@ from .intent import (
     ToolIntentClassifier,
 )
 from .middleware import MemoryMiddleware, ToolGuardMiddleware
-from .profile import PROFILES, AgentProfile, ContextConfig, RetrievalConfig, get_profile
+from .profile import (
+    PROFILES,
+    AgentProfile,
+    ContextConfig,
+    HarnessProfile,
+    HarnessProfileConfig,
+    RetrievalConfig,
+    get_profile,
+    register_harness_profile,
+    resolve_harness_profile,
+)
 from .session import AgentSession
 from .state import CodingAgentState, MultiAgentState
 from .subagents import (
@@ -38,9 +48,13 @@ __all__ = [
     "AgentProfile",
     "AgentSession",
     "ContextConfig",
+    "HarnessProfile",
+    "HarnessProfileConfig",
     "RetrievalConfig",
     "PROFILES",
     "get_profile",
+    "register_harness_profile",
+    "resolve_harness_profile",
     # Subagents mode
     "SubagentsWorkflowRunner",
     "build_subagents_workflow",

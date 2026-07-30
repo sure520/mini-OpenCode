@@ -30,6 +30,7 @@ config.yaml
 
 # Logs
 logs/*
+.logs/*
 
 .pytest_cache/
 .ruff_cache/
@@ -78,3 +79,6 @@ node_modules/
 *.json
 *.jsonl
 *.tex
+*.log
+.coverage
+.review_diff.txt

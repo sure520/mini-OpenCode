@@ -8,9 +8,11 @@
 *.zsh   text eol=lf
 *.csh   text eol=lf
 *.ksh   text eol=lf
-*.cmd   text eol=crlf  # Windows批处理，强制CRLF
+# Windows批处理，强制CRLF
+*.cmd   text eol=crlf
 *.bat   text eol=crlf
-*.ps1   text eol=crlf  # PowerShell脚本
+# PowerShell脚本
+*.ps1   text eol=crlf
 
 # ====================== 后端源码 ======================
 # C/C++
@@ -34,7 +36,8 @@
 
 # Python
 *.py    text
-*.pyc   binary  # 编译缓存二进制，禁止转换
+# 编译缓存二进制，禁止转换
+*.pyc   binary
 *.pyw   text
 
 # PHP
@@ -67,7 +70,8 @@
 *.svelte text
 *.json  text
 *.xml   text
-*.svg   text  # svg是文本，不要标binary
+# svg是文本，不要标binary
+*.svg   text
 
 # ====================== 配置文件 ======================
 *.yaml  text
@@ -148,7 +152,8 @@ Makefile text eol=lf
 
 # Office（二进制格式）
 *.doc   binary
-*.docx  text  # docx是xml打包文本
+# docx是xml打包文本
+*.docx  text
 *.xls   binary
 *.xlsx  text
 *.ppt   binary

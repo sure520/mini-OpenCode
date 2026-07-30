@@ -6,6 +6,8 @@ from typing import Any
 import yaml
 from dotenv import load_dotenv
 
+from mini_opencode.config.loader import build_layered_config, load_config_file
+
 # Global configuration cache
 __config: dict[str, Any] | None = None
 __lock = threading.Lock()
@@ -33,14 +35,18 @@ def resolve_config_path(config_path: str | Path) -> Path:
 
 def load_config(config_path: str | Path | None = None) -> dict[str, Any]:
     """
-    Load configuration from a YAML file.
+    Load configuration with layered merging (user → project → env vars).
+
+    Project config supports YAML and TOML formats. The merged result is
+    cached; use :func:`reset_config_cache` to force a reload.
 
     Args:
-        config_path: Path to the configuration file. If None, it checks the
-                     MINI_OPENCODE_CONFIG environment variable or defaults to 'config.yaml'.
+        config_path: Path to the project configuration file. If None, it
+                     checks the MINI_OPENCODE_CONFIG environment variable or
+                     defaults to 'config.yaml'.
 
     Returns:
-        The loaded configuration as a dictionary.
+        The merged configuration as a dictionary.
 
     Raises:
         FileNotFoundError: If the configuration file cannot be found.
@@ -67,15 +73,14 @@ def load_config(config_path: str | Path | None = None) -> dict[str, Any]:
                 "Please ensure config.yaml exists or set MINI_OPENCODE_CONFIG environment variable."
             )
 
-        with path.open("r", encoding="utf-8") as f:
-            try:
-                data = yaml.safe_load(f)
-                config_data = data if data is not None else {}
-                __config = _expand_env_vars(config_data)
-            except yaml.YAMLError as e:
-                raise yaml.YAMLError(
-                    f"Error parsing configuration file {path}: {e}"
-                ) from e
+        try:
+            data = load_config_file(path)
+        except yaml.YAMLError as e:
+            raise yaml.YAMLError(
+                f"Error parsing configuration file {path}: {e}"
+            ) from e
+        project_config = _expand_env_vars(data if data is not None else {})
+        __config = build_layered_config(project_config)
 
     return __config
 
