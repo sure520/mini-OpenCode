@@ -82,3 +82,8 @@ node_modules/
 *.log
 .coverage
 .review_diff.txt
+
+# P2/P3 云端实测产物（作为产物文件入仓）
+!evaluation_results/
+!evaluation_results/cloud/
+!evaluation_results/cloud/*.json

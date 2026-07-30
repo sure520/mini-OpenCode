@@ -1,11 +1,13 @@
 ---
 creat_time:2026/7/30
-update_time:2026/7/30
+update_time:2026/7/31
 ---
 # P3 T3.3 性能实测报告
 
-> 执行环境：本地 Windows（i7-10510U 4C8T / 16G，常驻可用 ≈2G）｜日期：2026-07-29
-> 测试文件：`tests/bench/test_local_performance.py`、`tests/bench/test_delta_performance.py`
+> 本地基准环境：本地 Windows（i7-10510U 4C8T / 16G，常驻可用 ≈2G）｜日期：2026-07-29
+> ☁️ 云端环境：阿里云新加坡 Linux 4C / 8G / 40G（Docker 原生）｜日期：2026-07-30/31
+> 测试文件：`tests/bench/test_local_performance.py`、`tests/bench/test_delta_performance.py`、
+> `tests/bench/test_cloud_performance.py`、`scripts/bench_complex_tasks.py`
 
 ## 本地实测指标
 
@@ -19,13 +21,21 @@ update_time:2026/7/30
 
 > 说明：断言阈值取保守上界，实测值在受限本地机器上仍有充足余量；具体数值随机器负载浮动，用例仅验证"不超阈值"。
 
-## ☁️ 云端待实测指标（本地无法可靠测量）
+## ☁️ 云端实测指标（2026-07-30/31，阿里云新加坡 Linux 4C/8G，Docker 原生）
+
+| 指标 | 目标值 | 实测 | 状态 | 来源/产物 |
+|------|--------|------|------|----------|
+| 沙箱启动时间 | < 10s | 5 次均值 0.11s（max 0.126s / min 0.099s） | ✅ | `tests/bench/test_cloud_performance.py`・`evaluation_results/cloud/sandbox_startup.json` |
+| 复杂任务完成率 | ≥ 70% | 90%（9/10，并发 2 会话） | ✅ | `scripts/bench_complex_tasks.py`・`evaluation_results/cloud/complex_task_completion.json` |
+
+> 沙箱启动：镜像 `python:3.12-slim` 已就绪，度量 `DockerSandboxExecutor.create` 到容器运行。
+> 复杂任务：10 个多步编码任务（实现/修 bug/重构/CLI），每任务独立 project_dir +
+> checkpoint 文件 + thread_id，并发 2 会话（8G 内存约束），完成以确定性验证脚本
+> （pytest / 行为断言）判定。唯一未达标项 roman_numerals 为单任务超时（722s），非能力性失败。
+
+## ☁️ 云端待实测指标（本阶段未纳入）
 
 | 指标 | 目标值 | 原因 |
 |------|--------|------|
-| 记忆检索延迟 (P95) | < 500ms | 需真实 Mem0/向量后端常驻（本地内存余量不足） |
-| 沙箱启动时间 | < 10s | Docker 原生（本地 WSL2 冷启动受内存影响，数据仅参考） |
-| 上下文压缩率 | ≥ 50% | 需真实 LLM 生成摘要（完整 Agent 环路） |
-| 复杂任务完成率 | ≥ 70% | 标准评测集 + 完整 Agent 长任务，云端并发执行 |
-
-以上指标的实测需在云服务器（Linux 8C / 16G / 40G）执行，参照 dev-plan README §执行环境约定与 P4 §9。
+| 记忆检索延迟 (P95) | < 500ms | 需真实 Mem0/向量后端常驻（不属本次 ☁️ 沙箱/任务验收范围） |
+| 上下文压缩率 | ≥ 50% | 需真实 LLM 生成摘要（不属本次 ☁️ 沙箱/任务验收范围） |

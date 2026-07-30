@@ -1,0 +1,19 @@
+{
+  "metric": "sandbox_startup_seconds",
+  "target": 10.0,
+  "rounds": 5,
+  "min": 0.099,
+  "avg": 0.11,
+  "max": 0.126,
+  "samples": [
+    0.116,
+    0.105,
+    0.126,
+    0.107,
+    0.099
+  ],
+  "image": "python:3.12-slim",
+  "environment": "Linux x86_64, Docker native",
+  "measured_at": "2026-07-31T01:20:49",
+  "passed": true
+}

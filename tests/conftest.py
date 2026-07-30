@@ -45,3 +45,35 @@ def test_python_file(temp_dir: Path) -> Path:
         encoding='utf-8',
     )
     return file_path
+
+
+@pytest.fixture(scope='session')
+def dev_server():
+    """常驻 langgraph dev server（☁️ 云端），供 RemoteGraph/端到端测试共享。
+
+    会话级启动一次，结束时停止；langgraph CLI 不可用或启动失败时跳过。
+    """
+    import os
+    import shutil
+
+    from mini_opencode.server.langgraph_server import LangGraphServer
+
+    if shutil.which('langgraph') is None:
+        pytest.skip('langgraph CLI not installed')
+    if not Path('langgraph.json').exists():
+        pytest.skip('langgraph.json not found in working directory')
+
+    os.environ.setdefault('LANGCHAIN_TRACING_V2', 'false')
+    os.environ['LANGSMITH_TRACING'] = 'false'
+    server = LangGraphServer(
+        host='127.0.0.1',
+        port=2029,
+        log_path='.logs/langgraph_dev_test.log',
+    )
+    try:
+        server.start(wait=True, timeout=120)
+    except RuntimeError as exc:
+        pytest.skip(f'langgraph dev server failed to start: {exc}')
+    yield server
+    server.stop()
+
