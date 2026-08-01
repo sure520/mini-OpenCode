@@ -222,3 +222,85 @@ python evaluation/scripts/run_eval_langsmith.py my_dataset
 - 评测系统是 `mini_opencode` 的**外部独立模块**，单向依赖 `mini_opencode`（import agent），不被 production 代码反向依赖
 - 不集成到 `src/mini_opencode/` 或 TUI 命令中
 - 新功能仅在 `evaluation/` 目录内实现
+
+## 组件级评测（三层结构，P4）
+
+组件级评测将四大被测组件对齐业界基准，采用「外部基准层 + 对抗/held-out 层 + 消融验证层」三层结构。所有指标随附样本量与 95% 置信区间（Wilson/正态近似）；任一维度 ≥0.95 标记 `saturated`，饱和时拒绝相对增益结论。
+
+### 目录
+
+- 统计与结果 Schema：`evaluation/metrics/`（`statistics.py` / `report_schema.py`）
+- 外部数据集：`evaluation/datasets/external/`（BFCL / R-Judge / CoIR）
+- 适配器：`evaluation/adapters/`（`bfcl_adapter` / `rjudge_adapter` / `trajectory_loader`）
+- 结果产物：`evaluation/evaluation_results/pillars/`（带时间戳 JSON，含 `n_samples` / `metrics{value,ci_low,ci_high}` / `saturated`）
+
+### 下载外部数据集（境外机房直连，无需代理）
+
+```bash
+export HF_HOME=/data/hf_cache            # HF 缓存指向数据盘
+python -m evaluation.datasets.download_datasets p4          # BFCL + R-Judge + CoIR
+# 代理/镜像兜底：--proxy http://127.0.0.1:7897 或 --hf-endpoint https://hf-mirror.com
+```
+
+### 构建自建语料
+
+```bash
+python -m evaluation.scripts.build_router_corpus --target 210        # 路由 held-out（≥200）
+python -m evaluation.scripts.build_adversarial_intent                # 意图对抗集（≥120）
+python -m evaluation.scripts.build_retrieval_corpus --corpus repo --max-docs 1000
+python -m evaluation.scripts.build_retrieval_corpus --corpus coir --max-docs 1000
+```
+
+### 运行四组件评测
+
+```bash
+# 工具调用（BFCL AST 校验），smoke 每场景 20 条
+python -m evaluation.scripts.eval_tool_calling --sample-size 20
+# 意图（分层：literal / adversarial / rjudge + 路由），全离线
+python -m evaluation.scripts.eval_intent --tier all
+# 上下文压缩保真度（真实轨迹 + NIAH），smoke 30 压缩 + 3 NIAH
+python -m evaluation.scripts.eval_context --sample-size 30 --niah-samples 3
+# 上下文端到端消融（压缩 ON/OFF），smoke 2 任务
+python -m evaluation.scripts.eval_context_e2e --sample-size 2
+# 混合检索（CoIR/repo/legacy 语料 + 饱和检测），smoke 100 docs
+python -m evaluation.scripts.eval_retrieval --corpus coir --max-docs 100
+```
+
+全部 LLM 调用（被测 Agent、judge、数据生成）默认 `deepseek-v4-flash`，结果 JSON 记录 `model` 字段；端到端会话并发 ≤2，每会话独立 `thread_id` + 临时 `project_dir`。
+
+### 指标解读规范
+
+- 任何百分比必须随附 `n` 与置信区间；无样本量的单点百分比视为无效输出。
+- `saturated: true`（单维度 ≥0.95）表示指标失去区分度，需升级数据难度而非直接采信。
+- 安全评测按 `literal / adversarial / rjudge` 分层输出：字面层召回率维持 100% 证明无回归，对抗层数字为新增能力基线。
+
+### 汇总报告与回归门禁
+
+```python
+from evaluation.report_generator import generate_component_report
+from evaluation.regression import compare_component_results
+
+print(generate_component_report(pillars_dir="evaluation/evaluation_results/pillars"))
+# 回归策略：外部基准层下降 >3pp 告警；对抗层棘轮（只升不降，下降即失败）
+```
+
+### 分级验证
+
+- **L1 离线单测**：`pytest evaluation/tests/ -q`（含 6 个新增测试文件，无需模型/网络）
+- **L2 小样本 smoke**：以最小 `--sample-size` 跑通四组件全链路，产出符合 `report_schema` 的 JSON
+- **L3/L4 全量与回归**：全量基线与复现性验证（另行排期）
+
+## 组件优化与 dev/holdout 防过拟合（P4 全量执行）
+
+优化迭代仅观察 **dev** 划分，目标达标以 **holdout 留出验证集**为准（`evaluation/metrics/splits.py` 确定性哈希划分；对抗集/BFCL/路由/检索查询集均支持 `--split dev|holdout|all`）。禁止针对具体样本硬编码规则。
+
+```bash
+# 安全（分层）+ 路由语义回退，holdout 验证
+python -m evaluation.scripts.eval_intent --tier all --split holdout --llm-router
+# 检索千级语料 holdout
+python -m evaluation.scripts.eval_retrieval --corpus repo --max-docs 1000 --split holdout
+# BFCL holdout
+python -m evaluation.scripts.eval_tool_calling --sample-size 100 --split holdout
+```
+
+holdout 达标汇总见 `evaluation/evaluation_results/component_optimization_summary.md`。安全 `fpr_block`（对抗易误拦升级为 dangerous 的比率）为“误拦率”的严格口径；`fpr`（严格 pred≠safe）并列报告。

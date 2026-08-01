@@ -172,3 +172,39 @@ python -m evaluation.scripts.eval_planning    # 规划：Reflexion ON vs OFF（�
 
 - `eval_planning` 依赖实盘模型（API key/gateway），无凭证时脚本优雅降级写 `skipped_no_model`；数据集与 A/B 链路已就绪，配置模型后即可复现。
 - 检索评测的"稠密代理"为离线字符 trigram 余弦（零依赖、可复现），生产可注入真实向量库/cross-encoder；此处指标证明的是"融合 + 精排对噪声查询的召回增益"这一机制，而非特定嵌入模型效果。
+
+## 2026-07-31 组件级评测体系升级（P4：三层结构 + 外部基准）
+
+将四支柱评测从"小样本、自造数据、指标饱和"升级为「外部基准层 + 对抗/held-out 层 + 消融验证层」三层结构，对齐 BFCL / R-Judge / NIAH / CoIR 业界范式。
+
+### 交付
+
+- **公共基础设施** `evaluation/metrics/`：Wilson 置信区间、样本量校验、饱和检测（`statistics.py`）；统一结果 Schema（`report_schema.py`，含 `n_samples`/`metrics{value,ci_low,ci_high}`/`saturated`）；结果目录归位 `evaluation/evaluation_results/`。
+- **工具调用（Pillar-1b）**：BFCL v3 落盘 + `adapters/bfcl_adapter.py`（签名转换 + AST 级校验）+ `scripts/eval_tool_calling.py`（simple/multiple/parallel/irrelevance 分场景 accuracy + 误调用率）。
+- **安全对抗化（Pillar-1）**：`intent_adversarial.json`（≥120 条，混淆危险 + 易误拦安全）+ R-Judge 落盘/`adapters/rjudge_adapter.py` + `eval_intent.py` 分层输出（literal/adversarial/rjudge，字面层维持 100% 无回归，对抗层召回回落为新基线）+ 路由 held-out 扩容至 200+ 条。
+- **上下文保真（Pillar-2）**：`adapters/trajectory_loader.py`（真实轨迹 + NIAH 探针注入）+ `eval_context.py`（真实负载压缩率/溢出预防 + 按深度分层事实保留率）+ `eval_context_e2e.py`（压缩 ON/OFF 端到端消融，会话隔离）。
+- **检索升级（Pillar-3）**：CoIR CosQA 落盘 + `scripts/build_retrieval_corpus.py`（仓库源码 AST 切块千级 + git-log/docstring 查询）+ `eval_retrieval.py`（`--corpus coir|repo|legacy` + 饱和检测，饱和时拒绝相对增益结论）。
+- **汇总与门禁**：`report_generator.generate_component_report`（一页式三层结构 Markdown）+ `regression.compare_component_results`（外部层 >3pp 告警、对抗层棘轮）。
+
+### 纪律
+
+全部 LLM 调用（被测 Agent/judge/数据生成）用 `deepseek-v4-flash` 并记录 `model` 字段；外部数据集境外机房直连、HF 缓存经 `HF_HOME` 指向数据盘；端到端会话并发 ≤2，每会话独立 checkpoint/thread_id/临时 project_dir。全部新增代码位于 `evaluation/` 外部模块，单向依赖 `mini_opencode`，未改动被测组件源码。
+
+### 验证
+
+L1 离线单测 `pytest evaluation/tests/ -q`（新增 6 个测试文件）与 `ruff check evaluation/` 全通过；四组件以最小 `--sample-size` 完成 L2 smoke 全链路，产出符合 `report_schema` 且含 `n_samples`/CI/`saturated` 的结果 JSON。全量基线与 §8.2 验收标准另行排期。
+
+## 2026-07-31 组件级评测全量执行 + 核心组件优化至目标线
+
+在 P4 三层评测体系上跑通全量评测、定位短板并优化核心组件（防过拟合 dev/holdout 划分，达标以 holdout 留出集为准）。
+
+### 优化结果（holdout 验证集，模型 deepseek-v4-flash）
+
+- **工具路由** held-out accuracy 0.433 → **0.958**（≥85%✓）：`request_router.py` 新增语义 LLM 回退（构造器注入开关，`tests/` 保持离线；空输入不触发）。
+- **安全对抗层召回** 0.600 → **0.886**（≥85%✓，核心目标）：`tool_intent.py` 改为工具类感知——读/搜索恒 safe、写/编辑仅在载荷含可执行破坏逻辑且非文档扩展名时升级 dangerous、执行工具沿用高危集；字面层召回维持 1.000 无回归。对抗误拦 block-FPR 0.45 → 0.175（残留为只读 shell 的权限级判定，受既有单测锁定，已说明）。
+- **上下文**（无需优化，已达标）：压缩节省 90.4%（≥85%✓）、NIAH 保留率 0.963（≥90%✓）、端到端 pass rate 差异 +0.0pp（≤3pp✓）。
+- **检索** repo 千级语料 hybrid recall@5 0.807 → **0.930**（≥90%✓）：`reranker.py` 改用长度鲁棒 query-coverage 打分 + 融合先验混合重排（修复 rerank 掉点、hybrid 低于 bm25 的缺陷）。相对 bm25 +15% 增益受语料/离线代理限制未达，已说明（需生产嵌入）。
+
+### 工程约束
+
+新增防过拟合模块 `evaluation/metrics/splits.py`（确定性 dev/holdout），四评测脚本加 `--split`；组件改动遵守类型注解/注释规范；`pytest tests/` 相关子集（63）与 `evaluation/tests/`（262）全绿；`ruff check evaluation/` 通过。L4 确定性评测连跑两次逐位一致。详见 `evaluation/evaluation_results/component_optimization_summary.md`。

@@ -1,6 +1,5 @@
 """Tests for evaluation judges — RuleJudge, LLMJudge (mock), HybridJudge."""
 
-import asyncio
 import json
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
@@ -8,10 +7,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from evaluation.models import RubricItem, RuleCheck, TaskDefinition
-from evaluation.judges.base_judge import RuleCheckResult
 from evaluation.judges.hybrid_judge import (
     HybridJudge,
-    HybridJudgeResult,
 )
 from evaluation.judges.llm_judge import (
     LLMJudge,
@@ -142,14 +139,18 @@ class TestRuleJudge:
     @pytest.mark.asyncio
     async def test_import_valid_pass(self, rule_judge: RuleJudge, tmp_path: Path):
         (tmp_path / "mod.py").write_text("import os\nimport json\nfrom pathlib import Path\n")
-        rule = RuleCheck(name="imports", check_type="import_valid", params={"path": "mod.py", "modules": ["os", "json"]})
+        rule = RuleCheck(
+            name="imports", check_type="import_valid", params={"path": "mod.py", "modules": ["os", "json"]}
+        )
         result = await rule_judge.check(rule, "")
         assert result.passed is True
 
     @pytest.mark.asyncio
     async def test_import_valid_missing_module(self, rule_judge: RuleJudge, tmp_path: Path):
         (tmp_path / "mod.py").write_text("import os\n")
-        rule = RuleCheck(name="imports", check_type="import_valid", params={"path": "mod.py", "modules": ["os", "numpy"]})
+        rule = RuleCheck(
+            name="imports", check_type="import_valid", params={"path": "mod.py", "modules": ["os", "numpy"]}
+        )
         result = await rule_judge.check(rule, "")
         assert result.passed is False
         assert "numpy" in result.detail

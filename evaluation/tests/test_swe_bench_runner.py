@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -488,7 +488,7 @@ class TestRepoEnvironmentConfig:
         from evaluation.swe_bench.environment import RepoEnvironment
 
         custom_base = tmp_path / "swe_test"
-        env = RepoEnvironment(base_dir=custom_base)
+        RepoEnvironment(base_dir=custom_base)
         assert (custom_base / "repos").exists()
         assert (custom_base / "workspaces").exists()
 

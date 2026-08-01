@@ -14,7 +14,8 @@
     LANGSMITH_TEST_SUITE="eval-all" pytest evaluation/tests/test_langsmith_evals.py --langsmith-output -v
 
     # 只运行代码生成评测
-    LANGSMITH_TEST_SUITE="eval-code-gen" pytest evaluation/tests/test_langsmith_evals.py --langsmith-output -v -k code_generation
+    LANGSMITH_TEST_SUITE="eval-code-gen" pytest evaluation/tests/test_langsmith_evals.py \
+        --langsmith-output -v -k code_generation
 
     # 只运行 bug_fix 评测
     LANGSMITH_TEST_SUITE="eval-bugfix" pytest evaluation/tests/test_langsmith_evals.py --langsmith-output -v -k bug_fix

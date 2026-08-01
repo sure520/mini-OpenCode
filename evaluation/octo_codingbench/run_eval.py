@@ -47,7 +47,7 @@ def main() -> None:
     parser.add_argument(
         "--results-dir",
         type=str,
-        default="./evaluation_results/octo_codingbench",
+        default="./evaluation/evaluation_results/octo_codingbench",
         help="Directory for saving results",
     )
     parser.add_argument(
@@ -109,11 +109,11 @@ def main() -> None:
     from evaluation.octo_codingbench.runner import OctoCodingBenchRunner
 
     print(f"\n{'='*60}")
-    print(f"  OctoCodingBench Evaluation Runner")
+    print("  OctoCodingBench Evaluation Runner")
     print(f"{'='*60}")
 
     # 1. Load dataset
-    print(f"\n[1/4] Loading OctoCodingBench dataset...")
+    print("\n[1/4] Loading OctoCodingBench dataset...")
     tasks = load_octo_codingbench(args.jsonl_path)
     print(f"  Loaded {len(tasks)} tasks")
 
@@ -137,7 +137,7 @@ def main() -> None:
             print(f"    - {img}")
 
     # 3. Setup runner
-    print(f"\n[2/4] Setting up OctoCodingBenchRunner...")
+    print("\n[2/4] Setting up OctoCodingBenchRunner...")
     results_dir = Path(args.results_dir)
     results_dir.mkdir(parents=True, exist_ok=True)
 
@@ -165,11 +165,11 @@ def main() -> None:
     print(f"  Results: {results_dir}")
 
     # 4. Run evaluation
-    print(f"\n[3/4] Running evaluation...")
+    print("\n[3/4] Running evaluation...")
     suite_result = asyncio.run(runner.run_subset(selected))
 
     # 5. Display results
-    print(f"\n[4/4] Results Summary")
+    print("\n[4/4] Results Summary")
     print(f"{'='*60}")
     print(f"  Total:        {suite_result.total}")
     print(f"  Completed:    {suite_result.completed}")
@@ -207,7 +207,7 @@ def _create_agent_bridge():
         return AgentBridge(agent_graph=agent)
     except (ImportError, Exception) as e:
         print(f"  WARNING: Could not create agent bridge: {e}")
-        print(f"  Falling back to mock bridge...")
+        print("  Falling back to mock bridge...")
         from evaluation.agent_bridge import AgentBridge
         from unittest.mock import MagicMock
 
@@ -223,7 +223,7 @@ def _create_judge_bridge():
         agent = create_coding_agent()
         return AgentBridge(agent_graph=agent)
     except (ImportError, Exception):
-        print(f"  WARNING: Could not create judge bridge")
+        print("  WARNING: Could not create judge bridge")
         return None
 
 

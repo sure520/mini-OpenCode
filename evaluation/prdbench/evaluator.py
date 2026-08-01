@@ -13,13 +13,12 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import structlog
 
-from evaluation.prdbench.models import PRDMetric, PRDMetricResult
+from evaluation.prdbench.models import PRDMetricResult
 
 logger = structlog.get_logger(__name__)
 

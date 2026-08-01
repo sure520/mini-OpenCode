@@ -29,10 +29,11 @@ from typing import Any
 
 from evaluation.ab_comparison import ABComparator, ABConfig
 from evaluation.agent_bridge import AgentBridge
+from evaluation.metrics.report_schema import PILLARS_DIR
 from evaluation.models import TaskDefinition
 
 _DATASET = Path("evaluation/datasets/pillars/planning_tasks.json")
-_OUT_DIR = Path("evaluation_results/pillars")
+_OUT_DIR = PILLARS_DIR
 _PASS_RATE_GAIN_PP = 0.08
 _TOOL_CALL_REDUCTION = 0.10
 

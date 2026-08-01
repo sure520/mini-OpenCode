@@ -156,3 +156,76 @@ class RegressionTester:
                 for r in results
             ],
         }
+
+
+# --- Component-level metric regression (plan step 5-2) --------------------
+
+# Metric keys treated as "external-baseline" (alert on any >3pp drop) versus
+# "adversarial" (ratchet: must not decrease — a drop is a hard failure).
+_EXTERNAL_PREFIXES = ("literal_", "tool_calling", "overall_", "router_", "bm25", "vector", "hybrid")
+_ADVERSARIAL_PREFIXES = ("adversarial_", "rjudge_")
+
+
+def _metric_values(report: dict[str, Any]) -> dict[str, float]:
+    """Flatten a report's ``metrics`` mapping to ``{name: value}``."""
+    out: dict[str, float] = {}
+    for name, entry in (report.get("metrics") or {}).items():
+        if isinstance(entry, dict) and isinstance(entry.get("value"), (int, float)):
+            out[name] = float(entry["value"])
+    return out
+
+
+def compare_component_results(
+    baseline: dict[str, Any],
+    current: dict[str, Any],
+    external_drop_pp: float = 0.03,
+) -> dict[str, Any]:
+    """Compare two component-evaluation reports and classify metric movements.
+
+    Threshold policy (plan step 5-2):
+        * external-baseline metrics: a drop greater than ``external_drop_pp``
+          raises a ``warn``.
+        * adversarial-layer metrics: any decrease is a ``fail`` (ratchet — the
+          exposed-gap baseline may only improve).
+
+    Args:
+        baseline: The previous component report.
+        current: The new component report.
+        external_drop_pp: Allowed external-metric drop before warning.
+
+    Returns:
+        A dict with ``findings`` (per-metric deltas + severity) and a top-level
+        ``passed`` flag (False when any ``fail`` is present).
+    """
+    base_vals = _metric_values(baseline)
+    cur_vals = _metric_values(current)
+    findings: list[dict[str, Any]] = []
+    failed = False
+
+    for name, base_v in base_vals.items():
+        if name not in cur_vals:
+            continue
+        delta = cur_vals[name] - base_v
+        severity = "ok"
+        if name.startswith(_ADVERSARIAL_PREFIXES):
+            if delta < 0:
+                severity = "fail"
+                failed = True
+        elif name.startswith(_EXTERNAL_PREFIXES):
+            if delta < -external_drop_pp:
+                severity = "warn"
+        findings.append({
+            "metric": name,
+            "baseline": base_v,
+            "current": cur_vals[name],
+            "delta": delta,
+            "severity": severity,
+        })
+
+    return {
+        "pillar": current.get("pillar", baseline.get("pillar", "unknown")),
+        "findings": findings,
+        "warnings": [f for f in findings if f["severity"] == "warn"],
+        "failures": [f for f in findings if f["severity"] == "fail"],
+        "passed": not failed,
+    }

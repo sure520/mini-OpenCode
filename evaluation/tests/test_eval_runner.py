@@ -1,17 +1,14 @@
 """Tests for EvalRunner and AgentBridge."""
 
-import asyncio
 import json
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 
 from evaluation.models import (
     EvalResult,
-    RubricItem,
-    RuleCheck,
     TaskDefinition,
 )
 from evaluation.agent_bridge import (
@@ -190,7 +187,7 @@ class TestAgentBridgeProcessUpdate:
     """Tests for AgentBridge._process_update static method."""
 
     def test_process_ai_message(self):
-        from langchain_core.messages import AIMessage, ToolMessage
+        from langchain_core.messages import AIMessage
 
         output_parts: list[str] = []
         tool_trace: list[dict] = []
