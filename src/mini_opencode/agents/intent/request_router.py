@@ -36,7 +36,9 @@ _PLANNING_KEYWORDS: tuple[str, ...] = (
     "multiple files", "whole project", "step by step", "implement a",
 )
 
-_VALID_PROFILES = {"coding", "debugger", "tester", "manager"}
+# Ordered so a model reply containing several profile words resolves
+# deterministically (a ``set`` iteration order depends on PYTHONHASHSEED).
+_VALID_PROFILES: tuple[str, ...] = ("coding", "debugger", "tester", "manager")
 
 
 @dataclass
@@ -60,6 +62,17 @@ class RouteDecision:
 
 class RequestIntentRouter:
     """Route user requests to profiles and decide whether to plan."""
+
+    def __init__(self, llm_fallback: bool | None = None) -> None:
+        """Initialise the router.
+
+        Args:
+            llm_fallback: Force-enable/disable the semantic LLM fallback,
+                overriding the ``agent.intent_router.llm_fallback`` config flag.
+                ``None`` (default) defers to config, keeping the hot path
+                deterministic unless explicitly opted in.
+        """
+        self._llm_fallback_override = llm_fallback
 
     def route(self, text: str) -> RouteDecision:
         """Route a user request.
@@ -125,8 +138,9 @@ class RequestIntentRouter:
     def _llm_fallback(self, text: str) -> RouteDecision | None:
         """Optionally classify with an LLM when rules are inconclusive.
 
-        Gated behind ``agent.intent_router.llm_fallback`` (default off) so the
-        hot path stays deterministic and free. Any failure degrades silently
+        Enabled by the constructor override or ``agent.intent_router.llm_fallback``
+        (default off) so the hot path stays deterministic and free. Trivial or
+        empty input never triggers a model call. Any failure degrades silently
         to ``None`` (caller defaults to coding).
 
         Args:
@@ -135,23 +149,17 @@ class RequestIntentRouter:
         Returns:
             A :class:`RouteDecision` from the LLM, or ``None``.
         """
-        enabled = get_config_section(["agent", "intent_router", "llm_fallback"])
-        if not enabled:
+        if not self._fallback_enabled():
+            return None
+        if len(text.strip()) < 6:
             return None
         try:
             from mini_opencode.models import get_model_for_request
 
             model = get_model_for_request(agent_mode="manager", has_images=False)
-            prompt = (
-                "Classify the developer request into exactly one profile: "
-                "coding, debugger, tester, or manager. Reply with only the "
-                f"single word.\n\nRequest:\n{text}"
-            )
-            resp = model.invoke(prompt)
+            resp = model.invoke(self._fallback_prompt(text))
             raw = getattr(resp, "content", str(resp))
-            choice = str(raw).strip().lower().split()[0] if raw else "coding"
-            if choice not in _VALID_PROFILES:
-                choice = "coding"
+            choice = self._parse_choice(str(raw))
             need_planning = choice == "manager"
             return RouteDecision(
                 profile_name=choice,
@@ -162,3 +170,36 @@ class RequestIntentRouter:
         except Exception as exc:  # pragma: no cover - defensive degrade
             log.warning("intent_router_llm_fallback_failed", error=str(exc))
             return None
+
+    def _fallback_enabled(self) -> bool:
+        """Whether the semantic fallback is active (override wins over config)."""
+        if self._llm_fallback_override is not None:
+            return self._llm_fallback_override
+        return bool(get_config_section(["agent", "intent_router", "llm_fallback"]))
+
+    @staticmethod
+    def _fallback_prompt(text: str) -> str:
+        """Build the profile-classification prompt with explicit definitions."""
+        return (
+            "You route a developer request to exactly one agent profile. "
+            "Definitions:\n"
+            "- coding: implement or modify a small, self-contained piece of code "
+            "(add a function/parameter, write a short script/utility).\n"
+            "- debugger: diagnose or fix a defect — an error, crash, exception, "
+            "traceback, or wrong/unexpected output for some input.\n"
+            "- tester: write or run tests, add coverage, or verify behavior via "
+            "automated checks/assertions.\n"
+            "- manager: a large, multi-file or architectural effort — refactor, "
+            "migration, redesign, or end-to-end/system-wide change needing planning.\n"
+            "Reply with ONLY one word: coding, debugger, tester, or manager.\n\n"
+            f"Request:\n{text}"
+        )
+
+    @staticmethod
+    def _parse_choice(raw: str) -> str:
+        """Extract a valid profile name from a model reply."""
+        lowered = raw.strip().lower()
+        for profile in _VALID_PROFILES:
+            if profile in lowered:
+                return profile
+        return "coding"
