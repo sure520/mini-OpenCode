@@ -448,7 +448,6 @@ class TrajectoryConverter:
             推断的工具参数字典
         """
         parts = action.strip().split()
-        cmd = parts[0] if parts else ""
 
         if mapped_name in ("read", "write", "edit"):
             # 提取文件路径

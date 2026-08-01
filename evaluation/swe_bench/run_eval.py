@@ -31,9 +31,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import json
-import sys
-from pathlib import Path
+from typing import TYPE_CHECKING
 
 from evaluation.agent_bridge import AgentBridge
 from evaluation.swe_bench.dataset import load_swe_bench, select_subset
@@ -41,6 +39,9 @@ from evaluation.swe_bench.environment import RepoEnvironment
 from evaluation.swe_bench.evaluator import TestEvaluator
 from evaluation.swe_bench.runner import SWEBenchRunner, DEFAULT_TIMEOUT
 from evaluation.swe_bench.trajectory_analyzer import TrajectoryAnalyzer
+
+if TYPE_CHECKING:
+    from evaluation.judges.hybrid_judge import HybridJudge
 
 
 async def main() -> None:
@@ -101,7 +102,7 @@ async def main() -> None:
     args = parser.parse_args()
 
     # 1. Load dataset and select subset.
-    print(f"[1/4] Loading SWE-bench Verified dataset...")
+    print("[1/4] Loading SWE-bench Verified dataset...")
     instances = load_swe_bench(args.parquet)
     print(f"  Loaded {len(instances)} instances")
 
@@ -111,7 +112,7 @@ async def main() -> None:
         print(f"    {inst.instance_id} | {inst.repo} | {inst.difficulty}")
 
     # 2. Create agent bridge.
-    print(f"\n[2/4] Creating agent bridge...")
+    print("\n[2/4] Creating agent bridge...")
     from mini_opencode.agents.coding_agent import create_coding_agent
 
     agent = create_coding_agent()
@@ -119,7 +120,7 @@ async def main() -> None:
     print(f"  Agent bridge created (timeout={args.timeout}s per instance)")
 
     # 3. Create environment, evaluator, runner, and optional components.
-    print(f"\n[3/4] Setting up SWEBenchRunner...")
+    print("\n[3/4] Setting up SWEBenchRunner...")
     env_manager = RepoEnvironment()
     test_evaluator = TestEvaluator()
 
@@ -132,9 +133,9 @@ async def main() -> None:
     hybrid_judge = None
     if args.judge:
         hybrid_judge = _create_hybrid_judge()
-        print(f"  HybridJudge: ON")
+        print("  HybridJudge: ON")
     else:
-        print(f"  HybridJudge: OFF (use --judge to enable)")
+        print("  HybridJudge: OFF (use --judge to enable)")
 
     runner = SWEBenchRunner(
         agent_bridge=bridge,

@@ -51,11 +51,11 @@ logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("langsmith").setLevel(logging.WARNING)
 logging.getLogger("langchain").setLevel(logging.WARNING)
 
-from dotenv import load_dotenv
+from dotenv import load_dotenv  # noqa: E402
 
 load_dotenv()
 
-import structlog
+import structlog  # noqa: E402
 
 logger = structlog.get_logger(__name__)
 
@@ -121,7 +121,6 @@ async def _run_evaluate_mode(
     from langsmith import Client
 
     from evaluation.langsmith_dataset import sync_dataset_to_langsmith
-    from evaluation.langsmith_evaluators import build_evaluator_suite
     from evaluation.judges.rule_judge import RuleJudge
     from evaluation.judges.llm_judge import LLMJudge
     from evaluation.judges.hybrid_judge import HybridJudge
@@ -132,7 +131,7 @@ async def _run_evaluate_mode(
         print(f"[1/4] Syncing dataset to LangSmith: {dataset_name}")
         sync_dataset_to_langsmith(dataset_path, dataset_name)
     else:
-        print(f"[1/4] Skipping dataset sync (--no-sync)")
+        print("[1/4] Skipping dataset sync (--no-sync)")
 
     # 2. 构建评测组件
     print("[2/4] Building evaluators...")
@@ -341,7 +340,6 @@ def _run_pytest_mode(dataset_name: str, args: argparse.Namespace) -> None:
     print(f"Running pytest: {' '.join(cmd)}")
     print(f"LANGSMITH_TEST_SUITE={env_vars['LANGSMITH_TEST_SUITE']}")
 
-    import os
     env = os.environ.copy()
     env.update(env_vars)
 
@@ -389,8 +387,8 @@ def _print_fallback_metrics(experiment_results: Any) -> None:
                     print(f"  Errors: {len(errors)}/{total} (timeouts: {timeouts})")
                 break
 
-        print(f"\nView full results at:")
-        print(f"  https://smith.langchain.com/ -> Experiments")
+        print("\nView full results at:")
+        print("  https://smith.langchain.com/ -> Experiments")
         print(f"{'='*60}")
     except Exception as e:
         print(f"(Could not extract metrics via to_pandas(): {e})")
@@ -412,7 +410,7 @@ def main() -> None:
 
     dataset_name = args.dataset
 
-    print(f"LangSmith Evaluation Runner")
+    print("LangSmith Evaluation Runner")
     print(f"  Dataset: {dataset_name}")
     print(f"  Mode: {args.mode}")
     print(f"  Concurrent: {args.concurrent}")

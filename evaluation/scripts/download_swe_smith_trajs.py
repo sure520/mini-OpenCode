@@ -35,7 +35,7 @@ _PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-import structlog
+import structlog  # noqa: E402
 
 logger = structlog.get_logger(__name__)
 

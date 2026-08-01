@@ -4,7 +4,6 @@ import pytest
 
 from evaluation.regression import (
     RegressionCase,
-    RegressionResult,
     RegressionTester,
 )
 

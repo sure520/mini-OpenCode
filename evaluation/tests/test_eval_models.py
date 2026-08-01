@@ -1,6 +1,5 @@
 """Tests for evaluation domain models — serialization and backward compatibility."""
 
-import pytest
 
 from evaluation.models import (
     EvalResult,

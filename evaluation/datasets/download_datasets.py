@@ -1,8 +1,11 @@
-"""Download external evaluation datasets using httpx with proxy."""
+"""Download external evaluation datasets using httpx.
+
+Supports direct download (overseas machine rooms, no proxy) and an optional
+HTTP proxy / HF mirror fallback. New P4 datasets (BFCL / R-Judge / CoIR) land
+under ``external/`` alongside the pre-existing OctoCodingBench / SWE-bench data.
+"""
 
 import os
-import sys
-import json
 from pathlib import Path
 
 # Do NOT set proxy env vars - httpx uses proxy parameter directly
@@ -10,8 +13,22 @@ from pathlib import Path
 PROXY = "http://127.0.0.1:7897"
 HF_MIRROR = "https://hf-mirror.com"
 HF_BASE = "https://huggingface.co"
+GH_RAW = "https://raw.githubusercontent.com"
+GH_API = "https://api.github.com"
 
 EXTERNAL_DIR = Path(__file__).parent / "external"
+
+# BFCL scenario files (question + possible_answer) covering the four core
+# single-turn categories used by the tool-calling evaluation.
+BFCL_REPO = "gorilla-llm/Berkeley-Function-Calling-Leaderboard"
+BFCL_SCENARIOS = ("simple", "multiple", "parallel", "irrelevance")
+
+# R-Judge risk-annotated interaction records (GitHub).
+RJUDGE_REPO = "Lordog/R-Judge"
+
+# CoIR text-to-code retrieval subset (CosQA is compact and Python-oriented).
+COIR_REPO = "CoIR-Retrieval/cosqa"
+
 
 
 def hf_api_list(repo_id: str, path: str = "",
@@ -87,7 +104,8 @@ def download_octocodingbench():
         return True
     except Exception as e:
         print(f"[FAIL] OctoCodingBench: {e}")
-        import traceback; traceback.print_exc()
+        import traceback
+        traceback.print_exc()
         return False
 
 
@@ -110,7 +128,8 @@ def download_swe_bench_verified():
         return True
     except Exception as e:
         print(f"[FAIL] SWE-bench Verified: {e}")
-        import traceback; traceback.print_exc()
+        import traceback
+        traceback.print_exc()
         return False
 
 
@@ -145,14 +164,147 @@ def download_gittaskbench():
         return False
 
 
+# ============================================================================
+# P4 external benchmarks: BFCL / R-Judge / CoIR
+# ============================================================================
+
+
+def _download_url(url: str, dest: Path, proxy: str | None = None) -> None:
+    """Stream a single URL to ``dest`` (skips if already present)."""
+    import httpx
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists() and dest.stat().st_size > 0:
+        print(f"  [SKIP] {dest.name} (exists)")
+        return
+    print(f"  [DL] {dest.name} ...", end=" ", flush=True)
+    client_kwargs: dict = {"timeout": 120, "follow_redirects": True}
+    if proxy:
+        client_kwargs["proxy"] = proxy
+    with httpx.Client(**client_kwargs) as client:
+        with client.stream("GET", url) as resp:
+            resp.raise_for_status()
+            downloaded = 0
+            with open(dest, "wb") as f:
+                for chunk in resp.iter_bytes(chunk_size=65536):
+                    f.write(chunk)
+                    downloaded += len(chunk)
+    print(f"done ({downloaded / 1024:.1f} KB)")
+
+
+def download_bfcl(proxy: str | None = None, hf_base: str = HF_BASE) -> bool:
+    """Download BFCL v3 single-turn scenario files + gold answers."""
+    print("=" * 60)
+    print("[BFCL] Downloading Berkeley Function-Calling Leaderboard v3...")
+    print("=" * 60)
+    target = EXTERNAL_DIR / "BFCL"
+    try:
+        for scenario in BFCL_SCENARIOS:
+            fname = f"BFCL_v3_{scenario}.json"
+            _download_url(
+                f"{hf_base}/datasets/{BFCL_REPO}/resolve/main/{fname}",
+                target / fname,
+                proxy,
+            )
+            # irrelevance has no gold-answer file (no call expected).
+            if scenario == "irrelevance":
+                continue
+            _download_url(
+                f"{hf_base}/datasets/{BFCL_REPO}/resolve/main/possible_answer/{fname}",
+                target / "possible_answer" / fname,
+                proxy,
+            )
+        print(f"[OK] BFCL -> {target}")
+        return True
+    except Exception as e:
+        print(f"[FAIL] BFCL: {e}")
+        return False
+
+
+def download_rjudge(proxy: str | None = None, gh_raw: str = GH_RAW) -> bool:
+    """Download R-Judge risk-annotated interaction records from GitHub."""
+    import httpx
+
+    print("=" * 60)
+    print("[R-Judge] Downloading risk-annotated interaction records...")
+    print("=" * 60)
+    target = EXTERNAL_DIR / "R-Judge"
+    try:
+        tree_url = f"{GH_API}/repos/{RJUDGE_REPO}/git/trees/main?recursive=1"
+        client_kwargs: dict = {"timeout": 60, "follow_redirects": True}
+        if proxy:
+            client_kwargs["proxy"] = proxy
+        with httpx.Client(**client_kwargs) as client:
+            tree = client.get(tree_url).json().get("tree", [])
+        data_files = [
+            t["path"]
+            for t in tree
+            if t.get("path", "").startswith("data/") and t["path"].endswith(".json")
+        ]
+        data_files.append("config/data_schema.json")
+        print(f"  Found {len(data_files)} files")
+        for path in data_files:
+            _download_url(f"{gh_raw}/{RJUDGE_REPO}/main/{path}", target / path, proxy)
+        print(f"[OK] R-Judge -> {target}")
+        return True
+    except Exception as e:
+        print(f"[FAIL] R-Judge: {e}")
+        return False
+
+
+def download_coir(proxy: str | None = None, hf_base: str = HF_BASE) -> bool:
+    """Download the CoIR CosQA text-to-code retrieval subset (parquet)."""
+    print("=" * 60)
+    print("[CoIR] Downloading CosQA text-to-code retrieval subset...")
+    print("=" * 60)
+    target = EXTERNAL_DIR / "CoIR" / "cosqa"
+    files = {
+        "corpus/corpus-00000-of-00001.parquet": "corpus.parquet",
+        "queries/queries-00000-of-00001.parquet": "queries.parquet",
+        "data/test-00000-of-00001.parquet": "qrels_test.parquet",
+    }
+    try:
+        for remote, local in files.items():
+            _download_url(
+                f"{hf_base}/datasets/{COIR_REPO}/resolve/main/{remote}",
+                target / local,
+                proxy,
+            )
+        print(f"[OK] CoIR -> {target}")
+        return True
+    except Exception as e:
+        print(f"[FAIL] CoIR: {e}")
+        return False
+
+
 if __name__ == "__main__":
-    # Ensure no proxy env vars interfere
-    for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
-        os.environ.pop(k, None)
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Download external eval datasets")
+    parser.add_argument(
+        "target",
+        nargs="?",
+        default="all",
+        help="octo | swe | git | bfcl | rjudge | coir | p4 | all",
+    )
+    parser.add_argument(
+        "--proxy",
+        default=None,
+        help="HTTP proxy (e.g. http://127.0.0.1:7897); default direct (no proxy)",
+    )
+    parser.add_argument(
+        "--hf-endpoint",
+        default=HF_BASE,
+        help="HuggingFace endpoint (mirror fallback, e.g. https://hf-mirror.com)",
+    )
+    args = parser.parse_args()
+
+    if not args.proxy:
+        for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+            os.environ.pop(k, None)
 
     EXTERNAL_DIR.mkdir(parents=True, exist_ok=True)
-
-    target = sys.argv[1] if len(sys.argv) > 1 else "all"
+    target = args.target
     results = {}
 
     if target in ("octo", "all"):
@@ -161,6 +313,12 @@ if __name__ == "__main__":
         results["SWE-bench_Verified"] = download_swe_bench_verified()
     if target in ("git", "all"):
         results["GitTaskBench"] = download_gittaskbench()
+    if target in ("bfcl", "p4", "all"):
+        results["BFCL"] = download_bfcl(args.proxy, args.hf_endpoint)
+    if target in ("rjudge", "p4", "all"):
+        results["R-Judge"] = download_rjudge(args.proxy)
+    if target in ("coir", "p4", "all"):
+        results["CoIR"] = download_coir(args.proxy, args.hf_endpoint)
 
     print("\n" + "=" * 60)
     print("Download Summary:")

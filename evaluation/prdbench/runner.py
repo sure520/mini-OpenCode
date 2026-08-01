@@ -14,14 +14,12 @@ from __future__ import annotations
 import json
 import time
 from pathlib import Path
-from typing import Any
 
 import structlog
 
 from evaluation.agent_bridge import AgentBridge
 from evaluation.prdbench.dataset import (
     load_prd_content,
-    load_test_plan,
 )
 from evaluation.prdbench.evaluator import (
     build_eval_prompt,

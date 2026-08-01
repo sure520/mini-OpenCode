@@ -453,3 +453,112 @@ def _build_summary_prompt(dataset_name: str, metrics: dict[str, Any]) -> list[di
             ),
         },
     ]
+
+# ==================== Component-level summary (plan step 5-1) ====================
+
+_COMPONENT_PILLARS = ("tool_calling", "intent", "context", "context_e2e", "retrieval")
+
+
+def _fmt_metric(entry: dict[str, Any]) -> str:
+    """Render a metric entry as ``value CI[lo,hi] (n=..)`` with a saturation tag."""
+    val = entry.get("value", 0.0)
+    lo = entry.get("ci_low", 0.0)
+    hi = entry.get("ci_high", 0.0)
+    n = entry.get("n", 0)
+    tag = " [SATURATED]" if entry.get("saturated") else ""
+    return f"{val:.3f} CI[{lo:.3f},{hi:.3f}] (n={n}){tag}"
+
+
+def _load_latest_reports(pillars_dir: Path) -> dict[str, dict[str, Any]]:
+    """Load the newest JSON report per pillar from a results directory."""
+    latest: dict[str, dict[str, Any]] = {}
+    if not pillars_dir.exists():
+        return latest
+    for pillar in _COMPONENT_PILLARS:
+        matches = sorted(pillars_dir.glob(f"{pillar}_*.json"))
+        if pillar == "context":
+            # Avoid matching the sibling ``context_e2e_*`` reports.
+            matches = [m for m in matches if not m.name.startswith("context_e2e")]
+        if matches:
+            try:
+                latest[pillar] = json.loads(matches[-1].read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                continue
+    return latest
+
+
+def generate_component_report(
+    reports: dict[str, dict[str, Any]] | None = None,
+    pillars_dir: str | Path | None = None,
+    output_dir: str | Path | None = None,
+) -> str:
+    """Generate a one-page component-level evaluation summary (Markdown).
+
+    Presents, per component, its three-layer data completeness, core metrics
+    with CIs, saturation flags, and the paired end-to-end result. Sourced either
+    from an explicit ``reports`` mapping or by loading the newest per-pillar JSON
+    from ``pillars_dir``.
+
+    Args:
+        reports: Optional mapping of pillar -> report dict.
+        pillars_dir: Directory of ``<pillar>_<ts>.json`` results (used when
+            ``reports`` is not given).
+        output_dir: Optional directory to write ``component_report.md``.
+
+    Returns:
+        The Markdown report string.
+    """
+    if reports is None:
+        base = Path(pillars_dir) if pillars_dir else Path("evaluation/evaluation_results/pillars")
+        reports = _load_latest_reports(base)
+
+    now = datetime.now().isoformat()[:19]
+    lines = [
+        "# Component-Level Evaluation Summary",
+        "",
+        f"Generated: {now}",
+        "",
+        "Three-layer evaluation: external benchmark + adversarial/held-out + ablation. "
+        "Every metric carries a 95% CI; values >= 0.95 are flagged as saturated.",
+        "",
+        "| Component | Model | n | Core metrics | Saturated |",
+        "|-----------|-------|---|--------------|-----------|",
+    ]
+    for pillar in _COMPONENT_PILLARS:
+        rep = reports.get(pillar)
+        if not rep:
+            lines.append(f"| {pillar} | — | — | (no result) | — |")
+            continue
+        metrics = rep.get("metrics", {})
+        top = ", ".join(f"{k}={metrics[k].get('value', 0):.3f}" for k in list(metrics)[:3])
+        lines.append(
+            f"| {pillar} | {rep.get('model', '?')} | {rep.get('n_samples', 0)} "
+            f"| {top} | {'yes' if rep.get('saturated') else 'no'} |"
+        )
+
+    for pillar in _COMPONENT_PILLARS:
+        rep = reports.get(pillar)
+        if not rep:
+            continue
+        lines += ["", f"## {pillar}", ""]
+        for name, entry in rep.get("metrics", {}).items():
+            if isinstance(entry, dict):
+                lines.append(f"- **{name}**: {_fmt_metric(entry)}")
+        strat = rep.get("stratified", {})
+        if isinstance(strat, dict) and strat:
+            layers = ", ".join(str(k) for k in strat.keys())
+            lines.append(f"- data layers: {layers}")
+        if "relative_gain_withheld" in rep and rep["relative_gain_withheld"]:
+            lines.append(f"- relative-gain conclusion withheld: {rep.get('saturation_note', '')}")
+        if pillar == "context_e2e" and "token_cost_reduction" in rep:
+            lines.append(
+                f"- pass_rate_delta={rep.get('pass_rate_delta', 0):+.3f}, "
+                f"token_cost_reduction={rep.get('token_cost_reduction', 0) * 100:.1f}%"
+            )
+
+    report = "\n".join(lines) + "\n"
+    if output_dir:
+        out = Path(output_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "component_report.md").write_text(report, encoding="utf-8")
+    return report

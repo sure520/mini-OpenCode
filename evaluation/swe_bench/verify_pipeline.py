@@ -155,7 +155,7 @@ async def test_evaluator_with_gold_patch(
 async def test_runner_prompt(instance, workspace):
     """Test runner prompt construction."""
     print("\n" + "=" * 60)
-    print(f"TEST 4: Runner Prompt Construction")
+    print("TEST 4: Runner Prompt Construction")
     print("=" * 60)
 
     from evaluation.swe_bench.runner import SWEBenchRunner
@@ -175,11 +175,10 @@ async def test_runner_prompt(instance, workspace):
 async def test_evaluator_parsing():
     """Test pytest output parsing with synthetic data."""
     print("\n" + "=" * 60)
-    print(f"TEST 5: Pytest Output Parsing")
+    print("TEST 5: Pytest Output Parsing")
     print("=" * 60)
 
     from evaluation.swe_bench.evaluator import TestEvaluator
-    from evaluation.swe_bench.models import SWEBenchTestResult
 
     # Synthetic pytest output.
     synthetic_output = """

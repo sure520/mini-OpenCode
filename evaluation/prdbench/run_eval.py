@@ -10,7 +10,6 @@ Usage::
 from __future__ import annotations
 
 import argparse
-import sys
 from pathlib import Path
 
 
@@ -42,7 +41,7 @@ def main() -> None:
     parser.add_argument(
         "--results-dir",
         type=str,
-        default="./evaluation_results/prdbench",
+        default="./evaluation/evaluation_results/prdbench",
         help="Directory for saving results",
     )
     parser.add_argument(
@@ -85,11 +84,11 @@ def main() -> None:
     from evaluation.prdbench.workspace import PRDWorkspace
 
     print(f"\n{'='*60}")
-    print(f"  PRDBench Evaluation Runner")
+    print("  PRDBench Evaluation Runner")
     print(f"{'='*60}")
 
     # 1. Load dataset
-    print(f"\n[1/4] Loading PRDBench dataset...")
+    print("\n[1/4] Loading PRDBench dataset...")
     tasks = load_prdbench(args.prdbench_root)
     print(f"  Loaded {len(tasks)} tasks")
 
@@ -102,7 +101,7 @@ def main() -> None:
     print(f"  Selected {len(selected)} tasks (phase={args.phase})")
 
     # 3. Setup workspace and runner
-    print(f"\n[2/4] Setting up PRDBenchRunner...")
+    print("\n[2/4] Setting up PRDBenchRunner...")
     workspace = PRDWorkspace(base_dir=args.workspace_dir)
     results_dir = Path(args.results_dir)
     results_dir.mkdir(parents=True, exist_ok=True)
@@ -123,11 +122,11 @@ def main() -> None:
     print(f"  Results: {results_dir}")
 
     # 4. Run evaluation
-    print(f"\n[3/4] Running evaluation...")
+    print("\n[3/4] Running evaluation...")
     suite_result = asyncio.run(runner.run_subset(selected))
 
     # 5. Display results
-    print(f"\n[4/4] Results Summary")
+    print("\n[4/4] Results Summary")
     print(f"{'='*60}")
     print(f"  Total:     {suite_result.total}")
     print(f"  Completed: {suite_result.completed}")
@@ -166,7 +165,7 @@ def _create_agent_bridge():
         return AgentBridge(agent_graph=agent)
     except (ImportError, Exception) as e:
         print(f"  WARNING: Could not import coding agent: {e}")
-        print(f"  Falling back to mock bridge for testing...")
+        print("  Falling back to mock bridge for testing...")
         from evaluation.agent_bridge import AgentBridge
         from unittest.mock import MagicMock
 

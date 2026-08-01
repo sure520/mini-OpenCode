@@ -35,27 +35,56 @@ def lexical_overlap_score(query: str, content: str) -> float:
     return inter / union if union else 0.0
 
 
-class Reranker:
-    """Re-rank candidates by a relevance scorer and truncate to ``top_k``."""
+def query_coverage_score(query: str, content: str) -> float:
+    """Fraction of query tokens present in the content, in [0, 1].
 
-    def __init__(self, *, enabled: bool = True, scorer: Scorer | None = None) -> None:
+    Unlike Jaccard, this does not penalise long documents (code chunks), so a
+    relevant-but-verbose passage is not out-scored by a short off-topic one.
+    """
+    q = _tokens(query)
+    if not q:
+        return 0.0
+    c = _tokens(content)
+    return len(q & c) / len(q)
+
+
+class Reranker:
+    """Re-rank candidates by blending fusion rank with query relevance."""
+
+    def __init__(
+        self,
+        *,
+        enabled: bool = True,
+        scorer: Scorer | None = None,
+        boost: float = 1.0,
+    ) -> None:
         """Initialise the reranker.
 
         Args:
             enabled: When ``False``, :meth:`rerank` just truncates to ``top_k``.
-            scorer: Relevance scorer; defaults to :func:`lexical_overlap_score`.
+            scorer: Relevance scorer in [0, 1]; defaults to
+                :func:`query_coverage_score` (length-robust).
+            boost: Weight of the relevance score relative to the fusion-rank
+                prior. The fused order is preserved as a prior and strong lexical
+                matches are promoted, rather than discarding retrieval evidence.
         """
         self.enabled = enabled
-        self.scorer = scorer or lexical_overlap_score
+        self.scorer = scorer or query_coverage_score
+        self.boost = boost
 
     def rerank(
         self, query: str, candidates: list[Candidate], top_k: int = 5
     ) -> list[Candidate]:
-        """Return the ``top_k`` candidates re-ordered by relevance.
+        """Return the ``top_k`` candidates re-ordered by a blended score.
+
+        The blended score is ``rank_prior + boost * relevance`` where
+        ``rank_prior`` decreases with the candidate's fused position, so a
+        confident retrieval result is only overtaken by a clearly more relevant
+        one.
 
         Args:
             query: The original query.
-            candidates: Fused candidates to re-rank.
+            candidates: Fused candidates to re-rank (best-first).
             top_k: Number of candidates to keep.
 
         Returns:
@@ -65,9 +94,14 @@ class Reranker:
             return []
         if not self.enabled:
             return candidates[:top_k]
-        scored = sorted(
-            candidates,
-            key=lambda c: self.scorer(query, c.content),
-            reverse=True,
-        )
-        return scored[:top_k]
+        n = len(candidates)
+        scored = [
+            (
+                (n - index) / n + self.boost * self.scorer(query, cand.content),
+                index,
+                cand,
+            )
+            for index, cand in enumerate(candidates)
+        ]
+        scored.sort(key=lambda item: (-item[0], item[1]))
+        return [cand for _, _, cand in scored[:top_k]]
