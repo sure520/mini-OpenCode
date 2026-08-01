@@ -93,7 +93,9 @@ Week 8-9    ░░░░░░░░░░░░░░░░░░░░░░�
 
 ## 执行环境约定
 
-本地 Windows（i7-10510U 4C8T / 16G，常驻可用 ≈2G）承担全部开发、常规单元测试与 mock 模型测试；标注 **☁️ 云端** 的测试/验证任务需在云服务器（Linux 8C / 16G / 40G）执行，典型原因：Docker 原生支持（本地 Docker Desktop/WSL2 运行时占 2~4GB 内存）、大内存常驻进程（langgraph dev server）、长时完整 Agent 环路。P4 的环境分工详见其 §9.1。
+本地 Windows（i7-10510U 4C8T / 16G，常驻可用 ≈2G）承担全部开发、常规单元测试与 mock 模型测试；标注 **☁️ 云端** 的测试/验证任务需在云服务器执行，典型原因：Docker 原生支持（本地 Docker Desktop/WSL2 运行时占 2~4GB 内存）、大内存常驻进程（langgraph dev server）、长时完整 Agent 环路。P4 的环境分工详见其 §9.1。
+
+当前云端实例：**阿里云新加坡机房 Linux 4C / 8G / 40G**——境外机房直连 Docker Hub / GitHub / Hugging Face，无需代理与镜像加速；deepseek 等国内 LLM API 跨境直连延迟约几十 ms，对评测负载无影响。受 8G 内存约束，完整 Agent 环路类任务（P3 复杂任务完成率、P4.3 端到端消融）并发上限为 2 会话；若后续 P4 阶段需提速，可临时升配 8C/16G。
 
 ## 关键里程碑
 
