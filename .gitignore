@@ -87,3 +87,4 @@ node_modules/
 !evaluation_results/
 !evaluation_results/cloud/
 !evaluation_results/cloud/*.json
+*.parquet
