@@ -55,6 +55,7 @@ build-backend = "hatchling.build"
 
 [dependency-groups]
 dev = [
+    "langgraph-cli[inmem]>=0.4.31",
     "mypy>=1.19.1",
     "pytest>=9.0.2",
     "pytest-asyncio>=1.3.0",
@@ -88,6 +89,7 @@ asyncio_mode = "auto"
 markers = [
     "integration: integration tests that require external services (Mem0, API endpoints, etc.)",
     "langsmith: LangSmith evaluation test cases that sync to LangSmith datasets and experiments",
+    "slow: slow tests (Docker containers, dev server, real LLM calls); run in full on cloud Linux",
 ]
 
 [tool.mypy]

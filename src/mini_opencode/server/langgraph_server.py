@@ -31,12 +31,20 @@ class LangGraphServer:
         host: str = "127.0.0.1",
         port: int = 2024,
         log_path: str | Path | None = None,
+        allow_blocking: bool = True,
+        reload: bool = False,
     ) -> None:
         self._host = host
         self._port = port
         self._log_path = Path(log_path) if log_path else None
         self._log_file: IO[bytes] | None = None
         self._process: subprocess.Popen[bytes] | None = None
+        # 图工厂（create_coding_agent）在创建时同步读取配置/记忆文件，
+        # dev server 的 blockbuster 会拒绝这类调用，默认开启官方开关放行。
+        self._allow_blocking = allow_blocking
+        # 受管 server 供客户端/测试常驻使用：默认关闭热重载，避免 checkpoint/
+        # 日志写入触发 watchfiles 中途重启，导致进行中的请求流被中断。
+        self._reload = reload
 
     @property
     def url(self) -> str:
@@ -47,7 +55,7 @@ class LangGraphServer:
         return self._process is not None and self._process.poll() is None
 
     def _build_command(self) -> list[str]:
-        return [
+        command = [
             "langgraph",
             "dev",
             "--host",
@@ -56,6 +64,11 @@ class LangGraphServer:
             str(self._port),
             "--no-browser",
         ]
+        if self._allow_blocking:
+            command.append("--allow-blocking")
+        if not self._reload:
+            command.append("--no-reload")
+        return command
 
     def start(self, *, wait: bool = True, timeout: int = 30) -> None:
         """Spawn the dev-server subprocess.
